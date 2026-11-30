@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
-import { Upload, FileWarning, Lock, Image as ImageIcon, Film, Video } from 'lucide-react';
+import { ArrowUp, FileWarning, Lock } from 'lucide-react';
 
 interface ImageDropzoneProps {
   onImageSelected: (file: File) => void;
@@ -21,22 +21,17 @@ export const ImageDropzone: React.FC<ImageDropzoneProps> = ({ onImageSelected, d
     setErrorMessage(null);
 
     const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
-    const isVideo =
-      file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
-    const isImage =
-      !isGif &&
-      (file.type.startsWith('image/') || /\.(jpe?g|png|webp|avif|heic)$/i.test(file.name));
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+    const isImage = !isGif && (file.type.startsWith('image/') || /\.(jpe?g|png|webp|avif|heic)$/i.test(file.name));
 
     if (!isImage && !isGif && !isVideo) {
-      setErrorMessage(
-        'Unsupported file format. Please upload JPG, PNG, WEBP, AVIF, GIF, MP4, WEBM, or MOV.'
-      );
+      setErrorMessage('That format isn’t supported. Try JPG, PNG, WebP, AVIF, GIF, MP4, WebM or MOV.');
       return;
     }
 
     const limitMb = isVideo ? MAX_VIDEO_SIZE_MB : isGif ? MAX_GIF_SIZE_MB : MAX_IMAGE_SIZE_MB;
     if (file.size > limitMb * 1024 * 1024) {
-      setErrorMessage(`File exceeds the maximum size limit of ${limitMb}MB.`);
+      setErrorMessage(`That file is larger than the ${limitMb} MB limit.`);
       return;
     }
 
@@ -59,9 +54,7 @@ export const ImageDropzone: React.FC<ImageDropzoneProps> = ({ onImageSelected, d
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-
     if (disabled) return;
-
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       validateAndHandleFile(e.dataTransfer.files[0]);
     }
@@ -74,18 +67,28 @@ export const ImageDropzone: React.FC<ImageDropzoneProps> = ({ onImageSelected, d
     }
   };
 
+  const open = () => !disabled && fileInputRef.current?.click();
+
   return (
     <div className="w-full">
       <div
+        role="button"
+        tabIndex={disabled ? -1 : 0}
+        aria-label="Choose an image, GIF or video to clean"
+        aria-disabled={disabled}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        onClick={() => !disabled && fileInputRef.current?.click()}
-        className={`group relative flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed p-8 transition-all duration-300 ${
-          isDragging
-            ? 'border-black dark:border-white bg-neutral-100 dark:bg-neutral-900/80 scale-[1.01]'
-            : 'border-neutral-300 dark:border-neutral-800 bg-white dark:bg-neutral-950/60 hover:border-neutral-400 dark:hover:border-neutral-600 hover:bg-neutral-50 dark:hover:bg-neutral-900/40'
-        } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+        onClick={open}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            open();
+          }
+        }}
+        className={`group relative flex min-h-[340px] cursor-pointer flex-col items-center justify-center rounded-[20px] border-2 border-dashed px-6 py-12 text-center transition-all duration-500 ease-apple ${
+          isDragging ? 'scale-[1.01] border-accent bg-accent/[0.06]' : 'border-hairline bg-surface hover:border-ink/25'
+        } ${disabled ? 'cursor-not-allowed opacity-50' : ''}`}
       >
         <input
           ref={fileInputRef}
@@ -94,50 +97,34 @@ export const ImageDropzone: React.FC<ImageDropzoneProps> = ({ onImageSelected, d
           onChange={handleFileChange}
           className="hidden"
           disabled={disabled}
+          tabIndex={-1}
         />
 
-        {/* Upload Icon Box */}
-        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 shadow-inner group-hover:border-neutral-400 dark:group-hover:border-neutral-600 group-hover:bg-neutral-200 dark:group-hover:bg-neutral-800">
-          <Upload className="h-6 w-6 text-neutral-600 dark:text-neutral-300 group-hover:text-black dark:group-hover:text-white transition-colors" />
-        </div>
+        <span
+          className={`mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-accent text-white shadow-[0_12px_30px_-8px_rgb(var(--accent)/0.6)] transition-transform duration-500 ease-apple ${
+            isDragging ? '-translate-y-1 scale-110' : 'group-hover:-translate-y-1'
+          }`}
+          aria-hidden="true"
+        >
+          <ArrowUp className="h-7 w-7" />
+        </span>
 
-        {/* Header Text */}
-        <h3 className="mb-1 text-center font-sans text-base font-semibold tracking-tight text-black dark:text-white">
-          Drop an image, animated GIF, or video here or click to browse
-        </h3>
-
-        <p className="mb-4 text-center text-xs text-neutral-500 dark:text-neutral-400">
-          Supports JPG, PNG, WEBP, AVIF, GIF (up to {MAX_GIF_SIZE_MB}MB), and MP4/WEBM/MOV videos (up to {MAX_VIDEO_SIZE_MB}MB)
+        <p className="font-display text-[clamp(1.375rem,2.4vw,1.75rem)] font-semibold tracking-[-0.025em]">
+          {isDragging ? 'Drop to start' : 'Drop a file, or click to choose'}
+        </p>
+        <p className="mt-2 max-w-md text-[15px] text-muted">
+          Images up to {MAX_IMAGE_SIZE_MB} MB, animated GIFs up to {MAX_GIF_SIZE_MB} MB, and MP4, WebM or MOV video up to {MAX_VIDEO_SIZE_MB} MB.
         </p>
 
-        {/* Supported Media Type Pills */}
-        <div className="mb-4 flex flex-wrap items-center justify-center gap-2 font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 px-2.5 py-1">
-            <ImageIcon className="h-3 w-3" />
-            <span>Static Images</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 px-2.5 py-1">
-            <Film className="h-3 w-3" />
-            <span>Animated GIFs</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 px-2.5 py-1">
-            <Video className="h-3 w-3" />
-            <span>AI Videos (MP4/WebM)</span>
-          </span>
-        </div>
-
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900/80 px-3 py-1 font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-          <Lock className="h-3 w-3" />
-          <span>Private local processing · Never leaves your browser</span>
-        </div>
+        <p className="mt-6 inline-flex items-center gap-1.5 text-[13px] text-muted">
+          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+          Processed in this tab. Never uploaded.
+        </p>
       </div>
 
       {errorMessage && (
-        <div
-          role="alert"
-          className="mt-3 flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400"
-        >
-          <FileWarning className="h-4 w-4 shrink-0" />
+        <div role="alert" className="mt-3 flex items-center gap-2 rounded-xl bg-[#ff3b30]/10 px-4 py-3 text-[14px] text-[#d70015] dark:text-[#ff6961]">
+          <FileWarning className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{errorMessage}</span>
         </div>
       )}

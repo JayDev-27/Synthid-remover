@@ -33,16 +33,16 @@ export default function DashboardPage() {
   const totalSavedBytes = history.reduce((acc, job) => acc + Math.max(0, job.originalSize - job.processedSize), 0);
 
   return (
-    <div className="min-h-screen bg-white text-black dark:bg-black dark:text-white py-12">
+    <div className="min-h-screen bg-canvas text-ink pb-16 pt-[calc(52px+48px)]">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         {/* Back Link */}
-        <Link
-          href="/"
+        <a
+          href={`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/`}
           className="mb-6 inline-flex items-center gap-2 font-mono text-xs text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white transition-colors"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>Back to Workspace</span>
-        </Link>
+        </a>
 
         {/* Dashboard Title & Engine Header */}
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-neutral-800 pb-6">
@@ -117,12 +117,12 @@ export default function DashboardPage() {
               <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
                 Process an image in the workspace to see local telemetry logs here.
               </p>
-              <Link
-                href="/"
+              <a
+                href={`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/`}
                 className="mt-4 inline-flex items-center gap-2 rounded-lg border border-black dark:border-white bg-black dark:bg-white px-4 py-2 font-sans text-xs font-semibold text-white dark:text-black hover:bg-neutral-800 dark:hover:bg-neutral-200 transition-colors"
               >
                 Go to Workspace
-              </Link>
+              </a>
             </div>
           ) : (
             <div className="overflow-x-auto">

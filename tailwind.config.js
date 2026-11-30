@@ -1,4 +1,6 @@
 /** @type {import('tailwindcss').Config} */
+const token = (name) => `rgb(var(--${name}) / <alpha-value>)`;
+
 module.exports = {
   darkMode: 'class',
   content: [
@@ -9,30 +11,25 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        // Semantic design tokens (values live on :root / .dark in globals.css).
+        canvas: token('canvas'),
+        surface: token('surface'),
+        elevated: token('elevated'),
+        ink: token('ink'),
+        muted: token('muted'),
+        hairline: token('hairline'),
+        accent: token('accent'),
         onyx: '#0A0A0A',
         pitch: '#000000',
-        slateText: '#8F8F8F',
-        starkWhite: '#FFFFFF',
       },
       fontFamily: {
-        sans: ['Geist', 'Inter', 'system-ui', 'sans-serif'],
-        mono: ['Geist Mono', 'ui-monospace', 'monospace'],
+        sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', 'Inter', '"Helvetica Neue"', 'Arial', 'sans-serif'],
+        display: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Display"', 'Inter', '"Helvetica Neue"', 'Arial', 'sans-serif'],
+        mono: ['ui-monospace', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
       },
-      animation: {
-        scrub: 'scrub 5.5s ease-in-out infinite',
-        pingSlow: 'ping 2s cubic-bezier(0, 0, 0.2, 1) infinite',
-        pulseGlow: 'pulseGlow 3s ease-in-out infinite',
-      },
-      keyframes: {
-        scrub: {
-          '0%': { width: '8%' },
-          '50%': { width: '92%' },
-          '100%': { width: '8%' },
-        },
-        pulseGlow: {
-          '0%, 100%': { opacity: '0.4' },
-          '50%': { opacity: '0.9' },
-        },
+      transitionTimingFunction: {
+        apple: 'cubic-bezier(0.28, 0.11, 0.32, 1)',
+        out: 'cubic-bezier(0.22, 1, 0.36, 1)',
       },
     },
   },

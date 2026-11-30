@@ -21,14 +21,16 @@ export const ProcessingLogs: React.FC<ProcessingLogsProps> = ({
   processedSize,
 }) => {
   return (
-    <div className="w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 p-4 font-mono text-xs shadow-2xl">
+    <details className="group w-full rounded-2xl bg-surface p-4 text-xs sm:p-5">
       {/* Terminal Header */}
-      <div className="mb-3 flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800/80 pb-2.5">
+      <summary className="flex cursor-pointer list-none items-center justify-between rounded-lg [&::-webkit-details-marker]:hidden">
         <div className="flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
-          <Terminal className="h-4 w-4 text-black dark:text-white" />
-          <span className="font-sans text-xs font-semibold tracking-wide text-black dark:text-white uppercase">
-            Telemetry & Processing Terminal
+          <Terminal className="h-4 w-4 text-ink" aria-hidden="true" />
+          <span className="text-[15px] font-medium tracking-[-0.01em] text-ink">
+            Processing log
           </span>
+          <span className="text-[13px] text-muted group-open:hidden">Show</span>
+          <span className="hidden text-[13px] text-muted group-open:inline">Hide</span>
         </div>
 
         {/* Live Status Indicator */}
@@ -47,11 +49,11 @@ export const ProcessingLogs: React.FC<ProcessingLogsProps> = ({
             <span className="text-[10px] text-neutral-500 dark:text-neutral-400">IDLE</span>
           )}
         </div>
-      </div>
+      </summary>
 
       {/* Telemetry Metrics Bar */}
       {(executionTimeMs || dimensions || originalSize) && (
-        <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900/60 p-2.5 text-[11px] text-neutral-600 dark:text-neutral-400 sm:grid-cols-4">
+        <div className="mb-3 mt-4 grid grid-cols-2 gap-2 rounded-xl bg-elevated p-3 text-[12px] text-muted sm:grid-cols-4">
           <div className="flex flex-col">
             <span className="text-[10px] text-neutral-500 dark:text-neutral-400 uppercase">Execution</span>
             <span className="font-semibold text-black dark:text-white">{executionTimeMs ? `${executionTimeMs}ms` : '0ms'}</span>
@@ -78,7 +80,7 @@ export const ProcessingLogs: React.FC<ProcessingLogsProps> = ({
       )}
 
       {/* Scrollable Terminal Output */}
-      <div className="h-44 w-full overflow-y-auto rounded-lg border border-neutral-300 dark:border-neutral-900 bg-neutral-900 dark:bg-black p-3 font-mono text-[11px] leading-relaxed text-neutral-200 dark:text-neutral-300">
+      <div className="mt-3 h-44 w-full overflow-y-auto rounded-xl bg-[#0b0b0c] p-3 font-mono text-[11px] leading-relaxed text-neutral-200" tabIndex={0} role="log" aria-label="Processing log output">
         {logs.length === 0 ? (
           <div className="flex h-full items-center justify-center text-neutral-400">
             <span>Awaiting image upload to initialize local processing pipeline...</span>
@@ -100,6 +102,6 @@ export const ProcessingLogs: React.FC<ProcessingLogsProps> = ({
           })
         )}
       </div>
-    </div>
+    </details>
   );
 };
