@@ -434,13 +434,13 @@ html:not(.dark) .water-ring { border-color: rgb(0 102 204 / 0.55); box-shadow: 0
 }
 
 /* Section headlines wipe up as they reveal */
-.motion .reveal .t-headline, .motion .reveal.t-headline {
+.motion .reveal .t-headline {
   clip-path: inset(0 0 100% 0);
   transform: translate3d(0, 0.35em, 0);
   transition: clip-path 1.2s var(--ease-out), transform 1.2s var(--ease-out);
   transition-delay: calc(var(--d, 0ms) + 80ms);
 }
-.motion .reveal.is-in .t-headline, .motion .reveal.t-headline.is-in {
+.motion .reveal.is-in .t-headline {
   clip-path: inset(-10% -5% -25% -5%);
   transform: none;
 }
