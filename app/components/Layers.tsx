@@ -1,29 +1,29 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { ThemedImg } from './ThemedImg';
 
-const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
 
 const steps = [
   {
     kicker: 'Layer one',
     title: 'Visible marks.',
     body: 'The sparkle badge in the corner of a Gemini image. The watermark on a Veo clip. Reverse alpha blending restores the pixels underneath, frame by frame, with an off-grid rescue for badges that drift.',
-    img: 'layer-visible.webp',
+    img: 'layer-visible',
     alt: '',
   },
   {
     kicker: 'Layer two',
     title: 'Content Credentials.',
     body: 'C2PA manifests ride inside the file as JUMBF boxes, next to EXIF, XMP, IPTC and ICC data. They are purged from PNG, JPEG, WebP, GIF, MP4 and WebM containers, then a byte-level audit confirms they are gone.',
-    img: 'layer-credentials.webp',
+    img: 'layer-credentials',
     alt: '',
   },
   {
     kicker: 'Layer three',
     title: 'SynthID signals.',
     body: 'SynthID hides in faint frequency patterns spread across the pixels. Fractional resampling, chroma phase shifts and DCT quantization desynchronize that pattern while Balanced mode keeps the picture visually lossless.',
-    img: 'layer-signal.webp',
+    img: 'layer-signal',
     alt: '',
   },
 ];
@@ -69,22 +69,16 @@ export function LayersChapter() {
         <div className="mt-16 grid grid-cols-1 gap-10 lg:mt-24 lg:grid-cols-2 lg:gap-20">
           <div className="hidden lg:block">
             <div className="sticky top-0 flex h-screen items-center pt-[52px]">
-            <div className="stage relative aspect-square w-full max-w-[560px] overflow-hidden rounded-[36px]">
+            <div className="stage water float-idle relative aspect-square w-full max-w-[560px] overflow-hidden rounded-[36px]">
               {steps.map((s, i) => (
-                <img
-                  key={s.img}
-                  src={`${basePath}/media/${s.img}`}
-                  alt={s.alt}
-                  width={1000}
-                  height={1000}
-                  loading="lazy"
-                  decoding="async"
-                  className={`layer-img absolute inset-0 h-full w-full object-cover ${active === i ? 'is-active' : ''}`}
-                />
+                <div key={s.img} className={`layer-img absolute inset-0 ${active === i ? 'is-active' : ''}`}>
+                  <ThemedImg name={s.img} alt={s.alt} width={1000} height={1000} loading="lazy" decoding="async" className="water-img h-full w-full object-cover" />
+                </div>
               ))}
+              <span className="water-light" />
               <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 gap-2" aria-hidden="true">
                 {steps.map((s, i) => (
-                  <span key={s.img} className={`h-1.5 rounded-full bg-white transition-all duration-500 ${active === i ? 'w-6 opacity-90' : 'w-1.5 opacity-40'}`} />
+                  <span key={s.img} className={`h-1.5 rounded-full bg-ink transition-all duration-500 ${active === i ? 'w-6 opacity-90' : 'w-1.5 opacity-40'}`} />
                 ))}
               </div>
             </div>
@@ -101,8 +95,9 @@ export function LayersChapter() {
                 data-index={i}
                 className={`layer-step flex flex-col justify-center lg:min-h-[86vh] ${active === i ? 'is-active' : ''}`}
               >
-                <div className="stage reveal-scale mb-8 aspect-square w-full overflow-hidden rounded-[28px] lg:hidden">
-                  <img src={`${basePath}/media/${s.img}`} alt={s.alt} width={1000} height={1000} loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                <div className="stage water reveal-scale relative mb-8 aspect-square w-full overflow-hidden rounded-[28px] lg:hidden">
+                  <ThemedImg name={s.img} alt={s.alt} width={1000} height={1000} loading="lazy" decoding="async" className="water-img h-full w-full object-cover" />
+                  <span className="water-light" />
                 </div>
                 <p className="reveal text-[15px] font-semibold uppercase tracking-[0.08em] text-muted">{s.kicker}</p>
                 <h3 className="reveal t-headline mt-3" style={{ '--d': '60ms' } as React.CSSProperties}>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { ThemedImg } from './ThemedImg';
 import { ArrowRight, ChevronRight, Lock, Layers, Film, ScanSearch, Paintbrush, Gauge, BadgeCheck } from 'lucide-react';
 
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
@@ -11,7 +12,7 @@ type CSSVars = React.CSSProperties & Record<`--${string}`, string | number>;
    with reduced motion. */
 export function Hero() {
   return (
-    <section id="overview" aria-labelledby="hero-title" className="stage hero-track" data-progress="track">
+    <section id="overview" aria-labelledby="hero-title" className="stage hero-track" data-progress="track" data-pointer>
       <div className="hero-sticky flex flex-col">
         <div className="hero-copy relative z-10 shell pt-[calc(52px+7vh)] text-center md:pt-[calc(52px+7vh)]">
           <p className="intro t-eyebrow">
@@ -31,24 +32,26 @@ export function Hero() {
               Open the workspace
             </a>
             <a href="#layers" className="btn btn-ghost px-0">
-              See how it works <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              See how it works <ChevronRight className="nudge h-4 w-4" aria-hidden="true" />
             </a>
           </div>
         </div>
 
         <div className="relative -mt-[14%] md:absolute md:inset-0 md:mt-0" aria-hidden="true">
           <div className="hero-art h-full w-full origin-[50%_76%] md:will-change-transform">
-            <img
-              src={media('hero.webp')}
-              srcSet={`${media('hero-960.webp')} 960w, ${media('hero.webp')} 1672w`}
-              sizes="100vw"
-              width={1672}
-              height={941}
-              alt=""
-              fetchPriority="high"
-              decoding="async"
-              className="intro-art block h-auto w-[150%] max-w-none ml-[-17.5%] md:ml-0 md:h-full md:w-full md:object-cover md:object-[50%_80%]"
-            />
+            <div className="hero-tilt water relative h-full w-full">
+              <ThemedImg
+                name="hero"
+                responsive
+                sizes="100vw"
+                width={1672}
+                height={941}
+                fetchPriority="high"
+                decoding="async"
+                className="water-img intro-art h-auto w-[150%] max-w-none ml-[-17.5%] md:ml-0 md:h-full md:w-full md:object-cover md:object-[50%_80%]"
+              />
+              <span className="water-light" />
+            </div>
           </div>
         </div>
 
@@ -91,8 +94,13 @@ export function Statement() {
 /* ───────────────────────────── Specs bento */
 const formats = ['JPG', 'PNG', 'WebP', 'AVIF', 'HEIC', 'GIF', 'MP4', 'WebM', 'MOV'];
 
+const Tile = ({ span, delay = 0, className = '', children }: { span: string; delay?: number; className?: string; children: React.ReactNode }) => (
+  <div className={`reveal ${span}`} style={{ '--d': `${delay}ms` } as CSSVars}>
+    <div className={`card tile spotlight h-full overflow-hidden p-7 sm:p-9 ${className}`}>{children}</div>
+  </div>
+);
+
 export function Specs() {
-  const tile = 'card reveal relative overflow-hidden p-7 sm:p-9';
   return (
     <section id="specs" aria-labelledby="specs-title" className="section">
       <div className="shell">
@@ -106,11 +114,11 @@ export function Specs() {
         </div>
 
         <div className="mt-14 grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-6">
-          <div className={`${tile} md:col-span-4 md:row-span-2 flex min-h-[340px] flex-col justify-between`}>
-            <Lock className="h-7 w-7 text-accent" aria-hidden="true" />
+          <Tile span="md:col-span-4 md:row-span-2" delay={0} className="flex min-h-[340px] flex-col justify-between">
+            <Lock className="tile-icon h-7 w-7 text-accent" aria-hidden="true" />
             <div>
               <p className="font-display text-[clamp(5rem,13vw,10rem)] font-bold leading-[0.9] tracking-[-0.06em]">
-                <span className="text-gradient">100%</span>
+                <span className="text-gradient"><span data-count="100">100</span>%</span>
               </p>
               <p className="t-title mt-3 max-w-md">local processing.</p>
               <p className="mt-3 max-w-md text-muted">
@@ -118,15 +126,15 @@ export function Specs() {
                 no account, and no server that ever sees your file.
               </p>
             </div>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-2`} style={{ '--d': '80ms' } as CSSVars}>
+          <Tile span="md:col-span-2" delay={80}>
             <p className="text-[13px] font-semibold uppercase tracking-[0.08em] text-muted">Price</p>
             <p className="mt-3 font-display text-6xl font-bold tracking-[-0.05em]">$0</p>
             <p className="mt-3 text-muted">Free and open source. No credits, no paywall, no sign-in.</p>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-2`} style={{ '--d': '160ms' } as CSSVars}>
+          <Tile span="md:col-span-2" delay={160}>
             <p className="text-[13px] font-semibold uppercase tracking-[0.08em] text-muted">File limits</p>
             <dl className="mt-4 space-y-2">
               {[
@@ -136,52 +144,54 @@ export function Specs() {
               ].map(([k, v]) => (
                 <div key={k} className="flex items-baseline justify-between gap-4 border-b border-hairline pb-2 last:border-0">
                   <dt className="text-muted">{k}</dt>
-                  <dd className="font-display text-2xl font-semibold tracking-[-0.03em]">{v}</dd>
+                  <dd className="font-display text-2xl font-semibold tracking-[-0.03em]">
+                    <span data-count={parseInt(v, 10)}>{parseInt(v, 10)}</span> MB
+                  </dd>
                 </div>
               ))}
             </dl>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-3`}>
-            <Gauge className="h-6 w-6 text-accent" aria-hidden="true" />
+          <Tile span="md:col-span-3" delay={0}>
+            <Gauge className="tile-icon h-6 w-6 text-accent" aria-hidden="true" />
             <h3 className="t-title mt-5">Three modes.</h3>
             <ul className="mt-4 space-y-3 text-muted">
               <li><strong className="text-ink">Balanced.</strong> Visually lossless (PSNR above 38 dB). The everyday choice.</li>
               <li><strong className="text-ink">Deep Evasion.</strong> Maximum signal disruption for strict detectors.</li>
               <li><strong className="text-ink">Metadata Only.</strong> Bit-for-bit pixels, every provenance tag removed.</li>
             </ul>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-3`} style={{ '--d': '80ms' } as CSSVars}>
-            <Film className="h-6 w-6 text-accent" aria-hidden="true" />
+          <Tile span="md:col-span-3" delay={80}>
+            <Film className="tile-icon h-6 w-6 text-accent" aria-hidden="true" />
             <h3 className="t-title mt-5">Every frame.</h3>
             <p className="mt-4 text-muted">
               Animated GIFs keep their timing and disposal. Video is re-encoded through WebCodecs to clean MP4 or WebM, with the
               audio track preserved if you want it.
             </p>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-2`}>
-            <Paintbrush className="h-6 w-6 text-accent" aria-hidden="true" />
+          <Tile span="md:col-span-2" delay={0}>
+            <Paintbrush className="tile-icon h-6 w-6 text-accent" aria-hidden="true" />
             <h3 className="t-title mt-5">Brush it away.</h3>
             <p className="mt-4 text-muted">Paint over anything else once. The mask is applied to every frame.</p>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-2`} style={{ '--d': '80ms' } as CSSVars}>
-            <ScanSearch className="h-6 w-6 text-accent" aria-hidden="true" />
+          <Tile span="md:col-span-2" delay={80}>
+            <ScanSearch className="tile-icon h-6 w-6 text-accent" aria-hidden="true" />
             <h3 className="t-title mt-5">Proof, not promises.</h3>
             <p className="mt-4 text-muted">A byte-level audit checks the output for C2PA, EXIF, XMP, ICC and IPTC data.</p>
-          </div>
+          </Tile>
 
-          <div className={`${tile} md:col-span-2`} style={{ '--d': '160ms' } as CSSVars}>
-            <Layers className="h-6 w-6 text-accent" aria-hidden="true" />
+          <Tile span="md:col-span-2" delay={160}>
+            <Layers className="tile-icon h-6 w-6 text-accent" aria-hidden="true" />
             <h3 className="t-title mt-5">Any format.</h3>
             <ul className="mt-4 flex flex-wrap gap-2" aria-label="Supported formats">
               {formats.map((f) => (
                 <li key={f} className="chip">{f}</li>
               ))}
             </ul>
-          </div>
+          </Tile>
         </div>
       </div>
     </section>
@@ -192,23 +202,23 @@ export function Specs() {
 export function Privacy() {
   return (
     <section aria-labelledby="privacy-title" className="stage relative overflow-hidden" data-progress="view">
-      <div className="absolute inset-0" aria-hidden="true">
-        <img
-          src={media('local.webp')}
-          srcSet={`${media('local-960.webp')} 960w, ${media('local.webp')} 1672w`}
+      <div className="water absolute inset-0 overflow-hidden" aria-hidden="true">
+        <ThemedImg
+          name="local"
+          responsive
           sizes="100vw"
           width={1672}
           height={941}
-          alt=""
           loading="lazy"
           decoding="async"
-          className="parallax h-full w-full object-cover object-[78%_50%] opacity-60 md:opacity-100"
+          className="water-img parallax h-full w-full object-cover object-[78%_50%] opacity-60 md:opacity-100"
         />
-        <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-transparent md:via-black/40" />
-        <div className="absolute inset-0 bg-[linear-gradient(to_bottom,#000_0%,transparent_18%,transparent_80%,#000_100%)]" />
+        <span className="water-light" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-canvas via-canvas/70 to-transparent md:via-canvas/40" />
+        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_bottom,rgb(var(--canvas))_0%,transparent_18%,transparent_80%,rgb(var(--canvas))_100%)]" />
       </div>
-      <div className="shell relative flex min-h-[88vh] items-center py-28">
-        <div className="max-w-xl">
+      <div className="pointer-events-none shell relative flex min-h-[88vh] items-center py-28">
+        <div className="pointer-events-auto max-w-xl">
           <p className="reveal t-eyebrow text-gradient">Privacy, by design</p>
           <h2 id="privacy-title" className="reveal t-headline mt-3" style={{ '--d': '80ms' } as CSSVars}>
             Your files never leave your device.
@@ -219,7 +229,7 @@ export function Privacy() {
           </p>
           <ul className="reveal mt-8 flex flex-wrap gap-2" style={{ '--d': '240ms' } as CSSVars}>
             {['No uploads', 'No account', 'Open source'].map((t) => (
-              <li key={t} className="chip bg-white/10">
+              <li key={t} className="chip">
                 <BadgeCheck className="h-4 w-4 text-accent" aria-hidden="true" />
                 {t}
               </li>
@@ -249,7 +259,7 @@ export function FinalCta() {
             Open the workspace
           </a>
           <a href="https://github.com/JayDev-27/Synthid-remover" target="_blank" rel="noopener noreferrer" className="btn btn-ghost px-0">
-            View the source <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            View the source <ArrowRight className="nudge h-4 w-4" aria-hidden="true" />
           </a>
         </div>
       </div>

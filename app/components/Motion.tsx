@@ -36,6 +36,7 @@ export function MotionProvider() {
 
   useEffect(() => {
     const revealEls = Array.from(document.querySelectorAll<HTMLElement>('.reveal, .reveal-scale'));
+    const root = document.documentElement;
     let io: IntersectionObserver | null = null;
     if ('IntersectionObserver' in window) {
       io = new IntersectionObserver(
@@ -53,6 +54,34 @@ export function MotionProvider() {
     } else {
       revealEls.forEach((el) => el.classList.add('is-in'));
     }
+
+    // Numbers count up the first time they scroll into view.
+    const counters = Array.from(document.querySelectorAll<HTMLElement>('[data-count]'));
+    const countIO =
+      'IntersectionObserver' in window && root.classList.contains('motion')
+        ? new IntersectionObserver(
+            (entries) => {
+              for (const e of entries) {
+                if (!e.isIntersecting) continue;
+                const el = e.target as HTMLElement;
+                countIO?.unobserve(el);
+                const to = Number(el.dataset.count) || 0;
+                const start = performance.now();
+                const dur = 1600;
+                const step = (now: number) => {
+                  const k = Math.min(1, (now - start) / dur);
+                  const eased = 1 - Math.pow(2, -10 * k);
+                  el.textContent = String(Math.round(to * (k === 1 ? 1 : eased)));
+                  if (k < 1) requestAnimationFrame(step);
+                };
+                el.textContent = '0';
+                requestAnimationFrame(step);
+              }
+            },
+            { threshold: 0.6 }
+          )
+        : null;
+    counters.forEach((el) => countIO?.observe(el));
 
     const tracked = Array.from(document.querySelectorAll<HTMLElement>('[data-progress]'));
     let frame = 0;
@@ -83,8 +112,47 @@ export function MotionProvider() {
     update();
     window.addEventListener('scroll', schedule, { passive: true });
     window.addEventListener('resize', schedule);
+
+    // Pointer-driven hover light (.spotlight) and hero tilt ([data-pointer]).
+    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    let pFrame = 0;
+    let lastEvent: PointerEvent | null = null;
+    const pointerTargets = Array.from(document.querySelectorAll<HTMLElement>('[data-pointer]'));
+    const onPointer = (e: PointerEvent) => {
+      lastEvent = e;
+      if (pFrame) return;
+      pFrame = requestAnimationFrame(() => {
+        pFrame = 0;
+        const ev = lastEvent;
+        if (!ev) return;
+        const spot = (ev.target as Element | null)?.closest?.('.spotlight') as HTMLElement | null;
+        if (spot) {
+          const r = spot.getBoundingClientRect();
+          spot.style.setProperty('--sx', `${ev.clientX - r.left}px`);
+          spot.style.setProperty('--sy', `${ev.clientY - r.top}px`);
+        }
+        for (const el of pointerTargets) {
+          const r = el.getBoundingClientRect();
+          if (r.bottom < 0 || r.top > window.innerHeight) continue;
+          const mx = ((ev.clientX - r.left) / r.width) * 2 - 1;
+          const my = ((ev.clientY - Math.max(r.top, 0)) / Math.min(r.height, window.innerHeight)) * 2 - 1;
+          el.style.setProperty('--mx', mx.toFixed(3));
+          el.style.setProperty('--my', Math.max(-1, Math.min(1, my)).toFixed(3));
+        }
+      });
+    };
+    const onLeave = () => pointerTargets.forEach((el) => { el.style.setProperty('--mx', '0'); el.style.setProperty('--my', '0'); });
+    if (finePointer) {
+      window.addEventListener('pointermove', onPointer, { passive: true });
+      document.documentElement.addEventListener('pointerleave', onLeave);
+    }
+
     return () => {
       io?.disconnect();
+      countIO?.disconnect();
+      window.removeEventListener('pointermove', onPointer);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+      if (pFrame) cancelAnimationFrame(pFrame);
       window.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);
       if (frame) cancelAnimationFrame(frame);

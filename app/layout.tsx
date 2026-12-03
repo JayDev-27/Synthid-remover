@@ -4,6 +4,8 @@ import './globals.css';
 import { Navbar } from './components/Navbar';
 import { ThemeProvider } from './components/ThemeProvider';
 import { MotionProvider, motionBootScript } from './components/Motion';
+import { WaterFX } from './components/WaterFX';
+import { WaterSurface } from './components/WaterSurface';
 
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
 const siteUrl = 'https://jaydev-27.github.io/Synthid-remover/';
@@ -54,6 +56,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <a href="#main" className="skip-link">Skip to content</a>
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} disableTransitionOnChange>
           <MotionProvider />
+          <WaterFX />
+          <WaterSurface />
           <Navbar />
           <main id="main" className="flex-1">{children}</main>
 

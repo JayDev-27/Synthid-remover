@@ -18,7 +18,7 @@ const links = [
 
 export function BrandMark({ className = '' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={`brand-mark overflow-visible ${className}`}>
       <defs>
         <linearGradient id="bm" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#5eead4" />
@@ -26,8 +26,12 @@ export function BrandMark({ className = '' }: { className?: string }) {
           <stop offset="1" stopColor="#c4b5fd" />
         </linearGradient>
       </defs>
-      <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="none" stroke="url(#bm)" strokeWidth="1.8" />
-      <rect x="8" y="8" width="8" height="8" rx="2" fill="url(#bm)" />
+      {/* Ring draws itself in, then a highlight travels around it */}
+      <rect className="brand-ring" x="2.5" y="2.5" width="19" height="19" rx="5.5" pathLength={100} fill="none" stroke="url(#bm)" strokeWidth="1.8" />
+      <rect className="brand-sweep" x="2.5" y="2.5" width="19" height="19" rx="5.5" pathLength={100} fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+      <g className="brand-core-wrap">
+        <rect className="brand-core" x="8" y="8" width="8" height="8" rx="2" fill="url(#bm)" />
+      </g>
     </svg>
   );
 }
@@ -76,18 +80,18 @@ export const Navbar: React.FC = () => {
       }`}
     >
       <div className="shell flex h-[52px] items-center justify-between gap-4">
-        <a href={`${basePath}/`} className="flex items-center gap-2 rounded-lg" aria-label="SynthID Remover home">
+        <a href={`${basePath}/`} className="brand-link group flex items-center gap-2 rounded-lg" aria-label="SynthID Remover home">
           <BrandMark className="h-[22px] w-[22px]" />
-          <span className="text-[17px] font-semibold tracking-[-0.02em]">SynthID Remover</span>
+          <span className="text-[17px] font-semibold tracking-[-0.02em] transition-opacity duration-300 group-hover:opacity-80">SynthID Remover</span>
         </a>
 
         <nav aria-label="Primary" className="hidden items-center gap-7 text-[13px] text-ink/80 lg:flex">
           {links.map((l) => (
-            <a key={l.id} href={`${basePath}/#${l.id}`} onClick={(e) => go(e, l.id)} className="transition-colors hover:text-ink">
+            <a key={l.id} href={`${basePath}/#${l.id}`} onClick={(e) => go(e, l.id)} className="nav-link transition-colors hover:text-ink">
               {l.label}
             </a>
           ))}
-          <Link href="/dashboard" className="transition-colors hover:text-ink">History</Link>
+          <Link href="/dashboard" className="nav-link transition-colors hover:text-ink">History</Link>
         </nav>
 
         <div className="flex items-center gap-1">
@@ -103,7 +107,7 @@ export const Navbar: React.FC = () => {
           <button
             type="button"
             onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-            className={iconBtn}
+            className={`${iconBtn} [&>svg]:transition-transform [&>svg]:duration-500 hover:[&>svg]:rotate-45`}
             aria-label={mounted ? `Switch to ${resolvedTheme === 'dark' ? 'light' : 'dark'} theme` : 'Toggle theme'}
           >
             {mounted ? (resolvedTheme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />) : <span className="h-[18px] w-[18px]" />}
