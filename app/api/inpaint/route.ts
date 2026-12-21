@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { applyInpaintMask, stripMetadata, disruptEmbeddedSignals } from '@/lib/imageProcessor';
+import sharp from 'sharp';
+import { applyInpaintMask, stripMetadata, disruptEmbeddedSignals, scanBufferProvenance } from '@/lib/imageProcessor';
 
 export async function POST(req: NextRequest) {
   try {
@@ -34,7 +35,11 @@ export async function POST(req: NextRequest) {
 
     // Optional SynthID signal disruption post-inpaint
     inpaintedBuffer = await disruptEmbeddedSignals(inpaintedBuffer, format, 95);
-    logs.push(`[SUCCESS] Disrupting frequency signals on final composite.`);
+    logs.push(`[SUCCESS] Best-effort frequency disruption completed on final composite.`);
+
+    const outMeta = await sharp(inpaintedBuffer).metadata();
+    const provenanceAudit = scanBufferProvenance(inpaintedBuffer);
+    logs.push(`[AUDIT] Scanned ${provenanceAudit.bytesScanned} output bytes (${provenanceAudit.formatDetected}): C2PA=${provenanceAudit.c2paFound ? 'FOUND' : 'CLEAN'}, EXIF=${provenanceAudit.exifFound ? 'FOUND' : 'CLEAN'}, XMP=${provenanceAudit.xmpFound ? 'FOUND' : 'CLEAN'}, ICC=${provenanceAudit.iccFound ? 'FOUND' : 'CLEAN'}, IPTC=${provenanceAudit.iptcFound ? 'FOUND' : 'CLEAN'}`);
 
     const executionTimeMs = Date.now() - startTime;
     const mimeType = format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
@@ -48,6 +53,8 @@ export async function POST(req: NextRequest) {
       telemetry: {
         originalSize: imageBuffer.length,
         processedSize: inpaintedBuffer.length,
+        dimensions: { width: outMeta.width || 0, height: outMeta.height || 0 },
+        provenanceAudit,
         executionTimeMs,
         logs,
       },

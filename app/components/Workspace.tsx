@@ -12,6 +12,7 @@ import {
   DisruptionMode,
   WatermarkCornerPreset,
 } from '@/lib/clientImageProcessor';
+import { getDisruptionProfile } from '@/lib/pixelPipeline';
 import { processGifClientSide, extractGifFramePreview } from '@/lib/gifProcessor';
 import { processVideoClientSide, extractVideoFramePreview } from '@/lib/videoProcessor';
 
@@ -624,10 +625,11 @@ export function Workspace() {
   ];
 
   const modeCopy: Record<DisruptionMode, string> = {
-    balanced: 'Two-stage Lanczos phase shift and chroma dither. Neutralizes standard SynthID while keeping detail crisp (PSNR above 38 dB).',
-    aggressive: 'Bounded Fourier phase scrambling with soft clamping, median filtering, coordinate squeeze and DCT quantization. For strict verifiers.',
-    'metadata-only': 'Bit-for-bit pixel preservation. Purges every C2PA Content Credential, EXIF and XMP tag.',
+    balanced: 'Bilateral smoothing, cubic anisotropic resampling and DCT quantization. Best-effort signal disruption while keeping detail crisp (PSNR ~38 dB on photos).',
+    aggressive: 'WASM SIMD multi-octave Y/Cb/Cr Fourier phase scrambling (12–48 px), sub-pixel micro-warp, median filter, coordinate squeeze and DCT quantization. Best effort — closed-source detectors may still detect watermarks.',
+    'metadata-only': 'Bit-for-bit pixel preservation. Purges every C2PA Content Credential, EXIF, XMP, ICC and IPTC tag.',
   } as Record<DisruptionMode, string>;
+  const activeProfile = getDisruptionProfile(disruptionMode, disruptionStrength);
 
   return (
     <section id="workspace" aria-labelledby="workspace-title" className="section relative overflow-hidden">
@@ -729,7 +731,9 @@ export function Workspace() {
                               </label>
                               <span className="text-[13px] tabular-nums text-muted">
                                 {disruptionStrength}%
-                                {disruptionMode === 'aggressive' ? ` · ±${((disruptionStrength / 100) * 2.8).toFixed(1)} ΔY` : ''}
+                                {disruptionMode === 'aggressive'
+                                  ? ` · ±${activeProfile.fftMaxDelta.toFixed(1)} Y / ±${activeProfile.fftChromaMaxDelta.toFixed(1)} C · ${activeProfile.warpAmpX.toFixed(2)}px warp`
+                                  : ''}
                               </span>
                             </div>
                             <input
@@ -876,6 +880,11 @@ export function Workspace() {
                                 );
                               })}
                             </ul>
+                            {disruptSignals && disruptionMode !== 'metadata-only' && (
+                              <p className="mt-3 text-[12px] leading-[1.45] text-muted">
+                                This audit verifies container metadata only. Pixel-level watermarks (such as SynthID on OpenAI or Gemini media) are checked by closed-source detectors and cannot be guaranteed removed.
+                              </p>
+                            )}
                           </div>
 
                           <a href={processedImageUrl} download={downloadName('cleared')} className="btn btn-primary">

@@ -22,7 +22,7 @@ const steps = [
   {
     kicker: 'Layer three',
     title: 'SynthID signals.',
-    body: 'SynthID hides in faint frequency patterns spread across the pixels. Fractional resampling, chroma phase shifts and DCT quantization desynchronize that pattern while Balanced mode keeps the picture visually lossless.',
+    body: 'SynthID hides in faint patterns spread across pixels and color channels. A WebAssembly SIMD multi-octave phase scramble, sub-pixel micro-warp, anisotropic resampling and DCT quantization disrupt those patterns on a best-effort basis.',
     img: 'layer-signal',
     alt: '',
   },

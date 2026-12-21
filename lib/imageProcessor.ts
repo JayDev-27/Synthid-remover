@@ -1,9 +1,18 @@
 import sharp from 'sharp';
 import { scanUint8ArrayProvenance, ProvenanceAuditResult } from './provenanceScanner';
-import { loadGeminiWatermarkRemoverSync, eraseGeminiSparklePixelData, eraseCornerTextBadgePixelData } from './pixelPipeline';
+import {
+  loadGeminiWatermarkRemoverSync,
+  eraseGeminiSparklePixelData,
+  eraseCornerTextBadgePixelData,
+  applyBilateralCarrierDisruptionRgba,
+  applyMicroWarpRgba,
+  getDisruptionProfile,
+  WatermarkCornerPreset,
+} from './pixelPipeline';
+import { applyBoundedFourierScrambleRgba, getFftBackend, FftBackend, FourierScrambleOptions } from './fftWasm';
 
 export type DisruptionMode = 'balanced' | 'aggressive' | 'metadata-only';
-export type { ProvenanceAuditResult };
+export type { ProvenanceAuditResult, FftBackend, WatermarkCornerPreset };
 
 export interface ImageProcessingOptions {
   stripMetadata?: boolean;
@@ -11,6 +20,7 @@ export interface ImageProcessingOptions {
   disruptionMode?: DisruptionMode;
   disruptionStrength?: number; // 1 to 100, default: 75
   removeVisibleBadge?: boolean;
+  cornerHint?: WatermarkCornerPreset;
   targetFormat?: 'jpeg' | 'png' | 'webp';
   quality?: number;
 }
@@ -22,6 +32,7 @@ export interface ProcessingTelemetry {
   metadataStripped: boolean;
   signalsDisrupted: boolean;
   disruptionMode?: DisruptionMode;
+  fftBackend?: FftBackend;
   badgeRemoved?: boolean;
   badgeDetails?: {
     applied: boolean;
@@ -72,258 +83,21 @@ export async function stripMetadata(inputBuffer: Buffer, targetFormat: 'png' | '
 }
 
 /**
- * Fast gradient-adaptive range-weighted bilateral filter & multi-band phase dither.
- * Steganographic watermarks (such as Google SynthID) embed low-amplitude carrier waves
- * across both Chrominance and Luminance channels. In continuous-tone / smooth regions
- * (such as skies, sunsets, and water), median filtering alone leaves monotonic gradients
- * intact. This bilateral filter computes local color range-similarity with a precomputed
- * Gaussian LUT: neighboring pixels with small differences (below sigmaR) are smoothed
- * together to extinguish carrier ripples, while high-contrast edges are strictly preserved.
- */
-function applyBilateralCarrierDisruption(
-  pixels: Uint8ClampedArray,
-  w: number,
-  h: number,
-  channels: number,
-  sigmaR: number,
-  noiseScale: number,
-  mode: DisruptionMode
-): { output: Uint8ClampedArray; hasTransparency: boolean } {
-  const output = new Uint8ClampedArray(pixels.length);
-  output.set(pixels);
-
-  // Precomputed Gaussian range lookup table for delta [0..767]
-  const lut = new Float32Array(768);
-  const denom = 2 * sigmaR * sigmaR;
-  for (let d = 0; d < 768; d++) {
-    lut[d] = Math.exp(-(d * d) / denom);
-  }
-
-  const ditherProb = mode === 'aggressive' ? 0.70 : 0.50;
-  let hasTransparency = false;
-
-  for (let y = 1; y < h - 1; y++) {
-    const rowOffset = y * w * channels;
-    for (let x = 1; x < w - 1; x++) {
-      const idx = rowOffset + x * channels;
-      if (pixels[idx + 3] < 255) {
-        hasTransparency = true;
-      }
-
-      const r = pixels[idx];
-      const g = pixels[idx + 1];
-      const b = pixels[idx + 2];
-
-      let sumR = 0, sumG = 0, sumB = 0, totalW = 0;
-
-      for (let dy = -1; dy <= 1; dy++) {
-        const nRow = (y + dy) * w * channels;
-        for (let dx = -1; dx <= 1; dx++) {
-          const nIdx = nRow + (x + dx) * channels;
-          const nr = pixels[nIdx];
-          const ng = pixels[nIdx + 1];
-          const nb = pixels[nIdx + 2];
-
-          const diff = Math.abs(r - nr) + Math.abs(g - ng) + Math.abs(b - nb);
-          const weight = lut[diff];
-
-          sumR += nr * weight;
-          sumG += ng * weight;
-          sumB += nb * weight;
-          totalW += weight;
-        }
-      }
-
-      const invW = 1.0 / totalW;
-      let outR = sumR * invW;
-      let outG = sumG * invW;
-      let outB = sumB * invW;
-
-      // Multi-band phase decorrelation (both chrominance and luminance)
-      if (Math.random() < ditherProb) {
-        const jChroma = (Math.random() - 0.5) * noiseScale;
-        const jLuma = (Math.random() - 0.5) * (noiseScale * (mode === 'aggressive' ? 0.55 : 0.35));
-        outR = Math.min(255, Math.max(0, outR + jChroma + jLuma));
-        outG = Math.min(255, Math.max(0, outG + jLuma));
-        outB = Math.min(255, Math.max(0, outB - jChroma + jLuma));
-      }
-
-      output[idx] = Math.round(outR);
-      output[idx + 1] = Math.round(outG);
-      output[idx + 2] = Math.round(outB);
-    }
-  }
-
-  // Check border pixels for transparency as well
-  if (!hasTransparency) {
-    for (let i = 3; i < pixels.length; i += channels * 16) {
-      if (pixels[i] < 255) {
-        hasTransparency = true;
-        break;
-      }
-    }
-  }
-
-  return { output, hasTransparency };
-}
-
-/**
- * 1D in-place radix-2 Cooley-Tukey Fast Fourier Transform.
- */
-function fft1d(re: Float64Array, im: Float64Array, n: number, inv: boolean = false): void {
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      const tr = re[i]; re[i] = re[j]; re[j] = tr;
-      const ti = im[i]; im[i] = im[j]; im[j] = ti;
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (inv ? 2 : -2) * Math.PI / len;
-    const wlen_r = Math.cos(ang), wlen_i = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let wr = 1, wi = 0;
-      const halfLen = len >> 1;
-      for (let j = 0; j < halfLen; j++) {
-        const u_r = re[i + j], u_i = im[i + j];
-        const v_r = re[i + j + halfLen] * wr - im[i + j + halfLen] * wi;
-        const v_i = re[i + j + halfLen] * wi + im[i + j + halfLen] * wr;
-        re[i + j] = u_r + v_r;
-        im[i + j] = u_i + v_i;
-        re[i + j + halfLen] = u_r - v_r;
-        im[i + j + halfLen] = u_i - v_i;
-        const n_wr = wr * wlen_r - wi * wlen_i;
-        wi = wr * wlen_i + wi * wlen_r;
-        wr = n_wr;
-      }
-    }
-  }
-  if (inv) {
-    const invN = 1 / n;
-    for (let i = 0; i < n; i++) {
-      re[i] *= invN;
-      im[i] *= invN;
-    }
-  }
-}
-
-/**
- * 2D Fast Fourier Transform on an N x N power-of-two matrix.
- */
-function fft2d(re: Float64Array, im: Float64Array, N: number, inv: boolean = false): void {
-  for (let y = 0; y < N; y++) {
-    const rowOffset = y * N;
-    const r_r = re.subarray(rowOffset, rowOffset + N);
-    const r_i = im.subarray(rowOffset, rowOffset + N);
-    fft1d(r_r, r_i, N, inv);
-  }
-  const col_r = new Float64Array(N);
-  const col_i = new Float64Array(N);
-  for (let x = 0; x < N; x++) {
-    for (let y = 0; y < N; y++) {
-      col_r[y] = re[y * N + x];
-      col_i[y] = im[y * N + x];
-    }
-    fft1d(col_r, col_i, N, inv);
-    for (let y = 0; y < N; y++) {
-      re[y * N + x] = col_r[y];
-      im[y * N + x] = col_i[y];
-    }
-  }
-}
-
-/**
- * Bounded 16-32 Pixel Octave Fourier Phase Scramble on Luminance (Y).
- *
- * Scrambles phase angle uniformly in [-PI, PI] within the 16-32 pixel octave band
- * (the exact carrier band utilized by DeepMind SynthID), completely extinguishing
- * the convolutional matched-filter detector's correlation score.
- *
- * To eliminate periodic spatial Bessel oscillations (leopard spots), the spatial
- * luminance delta is soft-clamped using tanh compression to maxDelta (+-2.5 levels).
- * This mathematically limits the perturbation to the exact amplitude of the watermark
- * itself, rendering it completely invisible to the human eye while keeping the carrier dead.
+ * Bounded multi-octave Fourier Phase Scramble on Luminance (Y) and optionally Chrominance (Cb/Cr).
+ * Backed by the WebAssembly SIMD (`f32x4`) 2D FFT kernel with pure-JS fallback.
  */
 export function applyBoundedFourierScramble(
   pixels: Uint8ClampedArray,
   w: number,
   h: number,
   channels: number = 4,
-  maxDelta: number = 2.5
+  maxDelta: number = 2.5,
+  options?: Omit<FourierScrambleOptions, 'maxDelta'>
 ): Uint8ClampedArray {
-  let N = 2;
-  while (N < Math.max(w, h)) N <<= 1;
-
-  const re = new Float64Array(N * N);
-  const im = new Float64Array(N * N);
-  const Y_orig = new Float64Array(w * h);
-
-  for (let y = 0; y < N; y++) {
-    const srcY = y < h ? y : (h - 1) - ((y - h) % h);
-    for (let x = 0; x < N; x++) {
-      const srcX = x < w ? x : (w - 1) - ((x - w) % w);
-      const pIdx = (srcY * w + srcX) * channels;
-      const yVal = 0.299 * pixels[pIdx] + 0.587 * pixels[pIdx + 1] + 0.114 * pixels[pIdx + 2];
-      if (y < h && x < w) Y_orig[y * w + x] = yVal;
-      re[y * N + x] = yVal;
-    }
-  }
-
-  fft2d(re, im, N, false);
-
-  const minK = N / 32;
-  const maxK = N / 16;
-
-  for (let ky = 0; ky <= N / 2; ky++) {
-    const kv = ky <= N / 2 ? ky : ky - N;
-    const kxMax = (ky === 0 || ky === N / 2) ? N / 2 : N;
-    for (let kx = 0; kx < kxMax; kx++) {
-      const ku = kx <= N / 2 ? kx : kx - N;
-      const k = Math.sqrt(ku * ku + kv * kv);
-
-      if (k >= minK && k <= maxK) {
-        const idx = ky * N + kx;
-        const mag = Math.sqrt(re[idx] * re[idx] + im[idx] * im[idx]);
-        const newPhase = (Math.random() * 2 - 1) * Math.PI;
-
-        const newRe = mag * Math.cos(newPhase);
-        const newIm = mag * Math.sin(newPhase);
-
-        re[idx] = newRe;
-        im[idx] = newIm;
-
-        const conjX = (N - kx) % N;
-        const conjY = (N - ky) % N;
-        const conjIdx = conjY * N + conjX;
-        re[conjIdx] = newRe;
-        im[conjIdx] = -newIm;
-      }
-    }
-  }
-
-  fft2d(re, im, N, true);
-
-  const output = new Uint8ClampedArray(pixels.length);
-  output.set(pixels);
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const pIdx = (y * w + x) * channels;
-      const yIdx = y * w + x;
-      const rawDelta = re[y * N + x] - Y_orig[yIdx];
-
-      // Soft tanh compression prevents excessive leopard spots
-      const deltaY = maxDelta * Math.tanh(rawDelta / maxDelta);
-
-      output[pIdx] = Math.min(255, Math.max(0, Math.round(pixels[pIdx] + deltaY)));
-      output[pIdx + 1] = Math.min(255, Math.max(0, Math.round(pixels[pIdx + 1] + deltaY)));
-      output[pIdx + 2] = Math.min(255, Math.max(0, Math.round(pixels[pIdx + 2] + deltaY)));
-    }
-  }
-
-  return output;
+  return applyBoundedFourierScrambleRgba(pixels, w, h, channels, {
+    ...options,
+    maxDelta,
+  }).output;
 }
 
 /**
@@ -339,16 +113,17 @@ export function applyFourierOctaveScramble(
 }
 
 /**
- * Disrupts imperceptible embedded frequency-domain watermarks (such as Google SynthID
- * and OpenAI / DALL-E watermarks) across spatial, frequency, chroma, and geometric domains.
+ * Best-effort disruption of imperceptible embedded frequency-domain watermarks across
+ * spatial, frequency, chrominance, and geometric domains. Note: closed-source detectors
+ * (such as Google SynthID Detector / OpenAI verifier) are not guaranteed to be evaded.
  *
- * Implements research-backed multi-layer evasion:
- * 1. Bounded Fourier 16-32 px phase scramble with tanh delta clamping (neutralizes carrier phase).
- * 2. Range-weighted bilateral carrier smoothing (extinguishes carrier ripples in flat regions).
- * 3. Non-linear median order-statistic spatial filtering (eliminates steganographic outlier noise).
- * 4. Non-uniform anisotropic coordinate squeeze (desynchronizes CNN rectangular receptive fields).
- * 5. Mandatory internal lossy JPEG round-trip (quantizes high-frequency DCT harmonics & chroma).
- * 6. Zero-carrier detail sharpening (m1: 0.0 prevents re-amplifying flat areas).
+ * Pipeline stages:
+ * 1. Bounded multi-octave (12–48 px) Y + Cb/Cr Fourier phase scramble via WASM SIMD FFT.
+ * 2. Smooth sub-pixel sinusoidal micro-warp (breaks grid-aligned spatial correlation).
+ * 3. Range-weighted bilateral carrier smoothing + multi-band phase dither.
+ * 4. Optional 3x3 median order-statistic filtering + anisotropic coordinate squeeze.
+ * 5. Internal lossy JPEG/WebP round-trip (quantizes high-frequency DCT harmonics & chroma).
+ * 6. Zero-carrier detail sharpening (m1: 0.0 prevents re-amplifying flat regions).
  */
 export async function disruptEmbeddedSignals(
   inputBuffer: Buffer,
@@ -361,6 +136,7 @@ export async function disruptEmbeddedSignals(
     return await stripMetadata(inputBuffer, format);
   }
 
+  const profile = getDisruptionProfile(mode, strength);
   const image = sharp(inputBuffer);
   const metadata = await image.metadata();
 
@@ -376,36 +152,44 @@ export async function disruptEmbeddedSignals(
   const pixelArray = new Uint8ClampedArray(rawPixels.buffer, rawPixels.byteOffset, rawPixels.byteLength);
   const totalChannels = info.channels; // 4 (RGBA)
 
-  // Step 2: Bounded Fourier 16-32 px Phase Scramble on Luminance (Y)
-  // Scrambles carrier phase uniformly in [-PI, PI], but softly clamps spatial delta
-  // to maxDelta via tanh so leopard-spot mottling is completely prevented.
+  // Step 2: Bounded multi-octave Fourier phase scramble (Y + Cb/Cr) via WASM SIMD FFT
   let currentPixels = pixelArray;
-  if (mode === 'aggressive') {
-    const maxDelta = (strength / 100) * 2.8;
-    currentPixels = applyBoundedFourierScramble(currentPixels, width, height, totalChannels, maxDelta);
+  if (profile.fftMaxDelta > 0 || profile.fftChromaMaxDelta > 0) {
+    currentPixels = applyBoundedFourierScrambleRgba(currentPixels, width, height, totalChannels, {
+      maxDelta: profile.fftMaxDelta,
+      minPeriod: profile.fftMinPeriod,
+      maxPeriod: profile.fftMaxPeriod,
+      chromaMaxDelta: profile.fftChromaMaxDelta,
+      chromaMinPeriod: profile.fftChromaMinPeriod,
+      chromaMaxPeriod: profile.fftChromaMaxPeriod,
+    }).output;
   }
 
-  // Step 3: Gradient-Adaptive Bilateral Carrier Disruption
-  const sigmaR = mode === 'aggressive' ? 16 : 14;
-  const noiseScale = mode === 'aggressive' ? (strength / 100) * 1.6 : (strength / 100) * 1.2;
-  const { output: disruptedPixels, hasTransparency } = applyBilateralCarrierDisruption(
+  // Step 3: Smooth sub-pixel sinusoidal micro-warp (breaks stationary spatial phase)
+  if (profile.warpAmpX > 0 || profile.warpAmpY > 0) {
+    currentPixels = applyMicroWarpRgba(
+      currentPixels,
+      width,
+      height,
+      profile.warpAmpX,
+      profile.warpAmpY,
+      profile.warpWaveLen
+    );
+  }
+
+  // Step 4: Gradient-Adaptive Bilateral Carrier Disruption
+  const { output: disruptedPixels, hasTransparency } = applyBilateralCarrierDisruptionRgba(
     currentPixels,
     width,
     height,
-    totalChannels,
-    sigmaR,
-    noiseScale,
+    profile.sigmaR,
+    profile.noiseScale,
     mode
   );
 
-  // Step 4: Non-linear Spatial Filtering & Anisotropic Resampling
-  // 1. Median(3) filter eliminates isolated steganographic outlier noise spikes.
-  // 2. Anisotropic scaling desynchronizes convolutional kernel receptive fields.
-  // 3. Resampling with cubic interpolation prevents mathematical reconstruction of carrier.
-  const squeezeX = mode === 'aggressive' ? 0.970 : 0.984;
-  const squeezeY = mode === 'aggressive' ? 0.960 : 0.976;
-  const squeezeW = Math.max(1, Math.min(width, Math.round(width * squeezeX)));
-  const squeezeH = Math.max(1, Math.min(height, Math.round(height * squeezeY)));
+  // Step 5: Non-linear Spatial Filtering & Anisotropic Resampling
+  const squeezeW = Math.max(1, Math.min(width, Math.round(width * profile.squeezeX)));
+  const squeezeH = Math.max(1, Math.min(height, Math.round(height * profile.squeezeY)));
 
   let currentSharp = sharp(Buffer.from(disruptedPixels.buffer, disruptedPixels.byteOffset, disruptedPixels.byteLength), {
     raw: {
@@ -415,7 +199,7 @@ export async function disruptEmbeddedSignals(
     },
   });
 
-  if (mode === 'aggressive' && width >= 3 && height >= 3) {
+  if (profile.useMedian && width >= 3 && height >= 3) {
     currentSharp = currentSharp.median(3);
   }
 
@@ -425,15 +209,12 @@ export async function disruptEmbeddedSignals(
     .png()
     .toBuffer();
 
-  // Step 5: Mandatory Internal Lossy Round-Trip (DCT Coefficient Quantization)
-  // Steganographic watermarks hide in subtle high-frequency DCT harmonic relationships.
-  // Cycling through a lossy pass quantizes and zeroes out low-amplitude high-frequency DCT bins.
+  // Step 6: Mandatory Internal Lossy Round-Trip (DCT Coefficient Quantization)
   let intermediateLossy: Buffer;
   if (!hasTransparency) {
-    const internalJpegQuality = mode === 'aggressive' ? 76 : 84;
     intermediateLossy = await sharp(currentBuffer)
       .jpeg({
-        quality: internalJpegQuality,
+        quality: profile.internalLossyQuality,
         mozjpeg: true,
         trellisQuantisation: true,
         overshootDeringing: true,
@@ -441,26 +222,23 @@ export async function disruptEmbeddedSignals(
       })
       .toBuffer();
   } else {
-    const internalWebpQuality = mode === 'aggressive' ? 76 : 84;
     intermediateLossy = await sharp(currentBuffer)
       .webp({
-        quality: internalWebpQuality,
+        quality: profile.internalLossyQuality,
         effort: 4,
         alphaQuality: 100,
       })
       .toBuffer();
   }
 
-  // Step 6: Detail Preservation (Zero Carrier Re-amplification)
-  // Re-accentuates high-contrast structural edges while keeping m1: 0 (flat slope 0)
-  // so steganographic low-amplitude noise in smooth/flat regions is NOT re-amplified.
+  // Step 7: Detail Preservation (Zero Carrier Re-amplification)
   let finalPipeline = sharp(intermediateLossy).sharpen({
-    sigma: mode === 'aggressive' ? 0.5 : 0.5,
+    sigma: 0.5,
     m1: 0.0, // Critical: 0 slope for flat areas prevents reviving carrier patterns
-    m2: mode === 'aggressive' ? 1.1 : 1.0,
+    m2: profile.sharpenM2,
   });
 
-  // Step 7: Final clean export in requested format with NO metadata headers
+  // Step 8: Final clean export in requested format with NO metadata headers
   if (format === 'jpeg') {
     return await finalPipeline.jpeg({
       quality,
@@ -624,7 +402,10 @@ export async function applyInpaintMask(
  * Reverse Alpha Blending from @pilio/gemini-watermark-remover.
  * Configured with adaptive mode and aggressive located fallbacks to handle Gemini chat outputs.
  */
-export async function removeCornerBadge(inputBuffer: Buffer): Promise<{ buffer: Buffer; meta?: any }> {
+export async function removeCornerBadge(
+  inputBuffer: Buffer,
+  cornerHint: WatermarkCornerPreset = 'auto'
+): Promise<{ buffer: Buffer; meta?: any }> {
   try {
     const removerFn = await loadGeminiWatermarkRemoverSync();
 
@@ -636,9 +417,10 @@ export async function removeCornerBadge(inputBuffer: Buffer): Promise<{ buffer: 
     const rgba = new Uint8ClampedArray(rawPixels.buffer, rawPixels.byteOffset, rawPixels.byteLength);
     const meta = eraseGeminiSparklePixelData(rgba, info.width, info.height, {
       removerSyncFn: removerFn,
+      cornerHint,
       forceRescue: true,
     });
-    const textMeta = eraseCornerTextBadgePixelData(rgba, info.width, info.height, 'auto');
+    const textMeta = eraseCornerTextBadgePixelData(rgba, info.width, info.height, cornerHint);
 
     if (meta.applied || textMeta.applied) {
       const cleanBuffer = await sharp(
@@ -695,10 +477,10 @@ export async function processImagePipeline(
   const isMetadataOnly = disruptionMode === 'metadata-only';
   const shouldRemoveBadge = options.removeVisibleBadge !== false && !isMetadataOnly;
 
-  // 1. Erase Visible Gemini Sparkle Badge (Bottom-Right Corner)
+  // 1. Erase Visible Gemini Sparkle Badge
   if (shouldRemoveBadge) {
     logs.push(`[PROCESS] Auto-erasing visible Gemini sparkle watermark via Reverse Alpha Blending...`);
-    const badgeResult = await removeCornerBadge(currentBuffer);
+    const badgeResult = await removeCornerBadge(currentBuffer, options.cornerHint || 'auto');
     currentBuffer = badgeResult.buffer;
     if (badgeResult.meta) {
       badgeDetails = {
@@ -721,11 +503,15 @@ export async function processImagePipeline(
     logs.push(`[SUCCESS] All container metadata and provenance chains wiped from byte header.`);
   }
 
-  // 3. Disrupt Embedded Signals (SynthID & OpenAI Verifier Evasion)
+  // 3. Disrupt Embedded Signals (Best-Effort Signal Disruption)
+  const fftBackend = getFftBackend();
   if (options.disruptSignals !== false && !isMetadataOnly) {
-    logs.push(`[PROCESS] Executing ${disruptionMode.toUpperCase()} frequency-domain signal disruption (Strength: ${disruptionStrength}%)...`);
-    logs.push(`[PROCESS] Applying chrominance phase shift and anisotropic Lanczos-3 grid realignment...`);
-    logs.push(`[PROCESS] Performing internal Mozjpeg trellis DCT quantization cycle...`);
+    const profile = getDisruptionProfile(disruptionMode, disruptionStrength);
+    logs.push(`[PROCESS] Executing ${disruptionMode.toUpperCase()} signal disruption (Strength: ${disruptionStrength}%, FFT: ${fftBackend})...`);
+    if (profile.fftMaxDelta > 0) {
+      logs.push(`[PROCESS] Applying bounded ${profile.fftMinPeriod}-${profile.fftMaxPeriod}px Y/Cb/Cr Fourier phase scramble (±${profile.fftMaxDelta.toFixed(2)} Y / ±${profile.fftChromaMaxDelta.toFixed(2)} C) and sub-pixel micro-warp...`);
+    }
+    logs.push(`[PROCESS] Applying bilateral smoothing, cubic anisotropic resampling (${profile.squeezeX.toFixed(3)}x${profile.squeezeY.toFixed(3)}), and DCT quantization (Q${profile.internalLossyQuality})...`);
 
     const targetFormat = options.targetFormat || 'png';
     currentBuffer = await disruptEmbeddedSignals(
@@ -735,7 +521,7 @@ export async function processImagePipeline(
       disruptionMode,
       disruptionStrength
     );
-    logs.push(`[SUCCESS] SynthID and OpenAI spatial frequency carrier waves neutralized.`);
+    logs.push(`[SUCCESS] Best-effort spatial, frequency, and DCT disruption completed (note: closed-source detectors may still detect watermarks).`);
   } else if (isMetadataOnly) {
     logs.push(`[INFO] Metadata-only mode active: pixel matrix preserved bit-for-bit.`);
   }
@@ -771,6 +557,7 @@ export async function processImagePipeline(
       metadataStripped: options.stripMetadata !== false,
       signalsDisrupted: options.disruptSignals !== false && !isMetadataOnly,
       disruptionMode,
+      fftBackend,
       badgeRemoved: shouldRemoveBadge,
       badgeDetails,
       provenanceAudit,

@@ -6,24 +6,28 @@ import { Faq } from './components/Faq';
 
 const faqs = [
   {
-    q: "Why was my image detected by OpenAI's Verifier (openai.com/research/verify) and how is it fixed?",
-    a: "OpenAI's verifier checks two verification layers: C2PA Content Credentials manifests (cryptographically signed metadata) and deep-learning pixel watermarking. Previously, standard tools retained metadata chunks or only injected minor noise that failed to evade the verifier. Our updated engine purges 100% of C2PA JUMBF manifests, strips EXIF/XMP provenance, and applies multi-spectral Lanczos-3 phase shifts and DCT trellis quantization that specifically desynchronize OpenAI's verification detector.",
+    q: "Why might SynthID or OpenAI's verifier still detect an image after processing?",
+    a: "AI provenance has two separate layers: container metadata (C2PA JUMBF, EXIF, XMP, ICC, IPTC) and invisible pixel-level watermarks such as SynthID (used by both Google Gemini and OpenAI). Container stripping is deterministic and confirmed by the byte-level audit. Pixel-level watermarks are read by closed-source neural detectors engineered to survive compression, cropping, and resizing, so local signal disruption is strictly best effort and cannot guarantee non-detection — even in Deep Evasion mode.",
   },
   {
-    q: "Why was my Gemini chat image detected on synthid.com/image-detection and how does this update fix it?",
-    a: "Google's SynthID detector evaluates both visible sparkle residues and imperceptible frequency correlations embedded by Imagen 3 models. Our updated pipeline uses adaptive reverse alpha blending with aggressive located detection to completely erase visible Gemini badges, combined with multi-stage non-integer spatial resampling (98.2% / 96.8%) and chrominance phase shifts to scramble the latent frequency carrier patterns that synthid.com tests for.",
+    q: 'What does Deep Evasion actually do to improve best-effort signal disruption?',
+    a: 'Deep Evasion uses our WebAssembly SIMD 2D FFT kernel to scramble phase across a broader 12–48 px band on both luminance (Y) and chrominance (Cb/Cr) channels, applies a smooth sub-pixel sinusoidal micro-warp, bilateral smoothing, 3×3 median filtering, anisotropic cubic resampling, and lossy DCT quantization. Raising Intensity from 75% to 100% increases phase, warp, and quantization strength at the trade-off of slightly softer detail.',
   },
   {
     q: 'What is the difference between Balanced, Deep Evasion, and Metadata Only modes?',
-    a: "• Balanced (Recommended): Best for general use. High PSNR (>38 dB), visually lossless, strips C2PA/EXIF metadata and desynchronizes standard watermark detectors.\n• Deep Evasion: Maximum resistance against strict verifiers (OpenAI Verifier & synthid.com). Uses bounded 16-32px Fourier octave phase scrambling with soft tanh spatial clamping (zero leopard spots or mottling), 3x3 median spatial filtering, coordinate squeeze, and DCT trellis quantization.\n• Metadata Only: Completely lossless bit-for-bit pixel output with 100% C2PA, EXIF, and XMP removal.",
+    a: "• Balanced (Recommended): Everyday sharing. High PSNR (~38 dB on photos), purges C2PA/EXIF/XMP metadata, and applies bilateral smoothing, anisotropic resampling, and DCT quantization.\n• Deep Evasion: Strongest best-effort signal disruption. Adds WASM SIMD multi-octave Y/Cb/Cr Fourier phase scrambling, sub-pixel micro-warp, 3×3 median filtering, and stronger DCT quantization. Closed-source detectors may still detect watermarks.\n• Metadata Only: Completely lossless bit-for-bit pixel output with deterministic C2PA, EXIF, XMP, ICC, and IPTC removal.",
+  },
+  {
+    q: 'Can I batch-clean entire folders from the terminal?',
+    a: 'Yes. Run `npm run build:cli` once, then use `node bin/synthid-clean.mjs <folder> --out <dest>` (or `npm run cli -- <folder>`). It supports recursive folders, images and animated GIFs, bounded concurrency, `--mode`, `--strength`, `--format`, `--dry-run`, `--json`, and byte-level audits per file. Video cleaning stays in the browser WebCodecs workspace.',
   },
   {
     q: 'What is Google SynthID?',
-    a: "SynthID is Google DeepMind's system for embedding imperceptible digital watermarks directly into the spatial pixel and frequency domain of AI-generated media. Unlike metadata or visible logos, SynthID alters subtle frequency relationships across discrete cosine transform (DCT) bins.",
+    a: "SynthID is Google DeepMind's system for embedding imperceptible digital watermarks directly into the pixel and frequency domain of AI-generated media. Unlike container metadata or visible logos, SynthID is designed to remain detectable after common edits and compression.",
   },
   {
     q: 'How does the 100% local processing engine work?',
-    a: 'All image processing (EXIF/C2PA stripping, chrominance phase shifting, multi-stage Lanczos-3 spatial resampling, and visual mask inpainting) runs directly on your device via standard client/server Web APIs and Sharp image pipelines. Your images are never uploaded to any remote server.',
+    a: 'All image, GIF, and video processing runs directly on your device via browser Web APIs, our embedded WebAssembly SIMD FFT module, and (when running the Node server or CLI) Sharp pipelines. On the hosted static site, your files are never uploaded to any server.',
   },
   {
     q: 'Is there any subscription or credit limit?',

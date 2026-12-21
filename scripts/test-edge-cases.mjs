@@ -1,3 +1,7 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFileSync, spawnSync } from 'child_process';
 import sharp from 'sharp';
 import { GifWriter } from 'omggif';
 import {
@@ -14,7 +18,14 @@ import {
   eraseCornerTextBadgePixelData,
   applyLockedCornerUnblend,
   rescueOffGridSparkle,
+  applyMicroWarpRgba,
+  getDisruptionProfile,
 } from '../lib/pixelPipeline.ts';
+import {
+  fft2dComplex,
+  applyBoundedFourierScrambleRgba,
+  getFftBackend,
+} from '../lib/fftWasm.ts';
 
 // ============================================================================
 // QA Test Harness & Statistics Collector
@@ -926,6 +937,387 @@ async function runSparkleRescueSuite() {
 }
 
 // ============================================================================
+// Suite 11: WASM SIMD FFT Parity, 4K Throughput & Multi-Band Carrier Disruption
+// ============================================================================
+async function runWasmFftAndSignalSuite() {
+  console.log('\n============================================================');
+  console.log('📌 SUITE 11: WASM SIMD FFT, 4K SCALING & SIGNAL DISRUPTION');
+  console.log('============================================================');
+
+  const backend = getFftBackend();
+  if (backend === 'wasm-simd') {
+    recordTest('WASM SIMD FFT', 'Active SIMD Backend Loaded', 'PASS', {
+      metric: `backend=${backend}`,
+    });
+  } else {
+    recordTest('WASM SIMD FFT', 'Active SIMD Backend Loaded', 'FAIL', {
+      error: `Expected wasm-simd, got ${backend}`,
+    });
+  }
+
+  // 11A. Rectangular forward/inverse round-trip & JS parity (128x64)
+  const nx = 128;
+  const ny = 64;
+  const len = nx * ny;
+  const reW = new Float32Array(len);
+  const imW = new Float32Array(len);
+  const reJ = new Float32Array(len);
+  const imJ = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const v = Math.sin(i * 0.13) + 0.5 * Math.cos(i * 0.047);
+    const iv = Math.cos(i * 0.09) * 0.3;
+    reW[i] = reJ[i] = v;
+    imW[i] = imJ[i] = iv;
+  }
+  fft2dComplex(reW, imW, nx, ny, false, false);
+  fft2dComplex(reJ, imJ, nx, ny, false, true);
+  let maxFwdErr = 0;
+  for (let i = 0; i < len; i++) {
+    const er = Math.abs(reW[i] - reJ[i]);
+    const ei = Math.abs(imW[i] - imJ[i]);
+    if (er > maxFwdErr) maxFwdErr = er;
+    if (ei > maxFwdErr) maxFwdErr = ei;
+  }
+  fft2dComplex(reW, imW, nx, ny, true, false);
+  let maxInvErr = 0;
+  for (let i = 0; i < len; i++) {
+    const er = Math.abs(reW[i] - (Math.sin(i * 0.13) + 0.5 * Math.cos(i * 0.047)));
+    const ei = Math.abs(imW[i] - Math.cos(i * 0.09) * 0.3);
+    if (er > maxInvErr) maxInvErr = er;
+    if (ei > maxInvErr) maxInvErr = ei;
+  }
+  if (maxFwdErr < 1e-3 && maxInvErr < 1e-4) {
+    recordTest('WASM SIMD FFT', 'Rectangular 128x64 Forward/Inverse & JS Parity', 'PASS', {
+      metric: `fwdErr=${maxFwdErr.toExponential(2)}, invErr=${maxInvErr.toExponential(2)}`,
+    });
+  } else {
+    recordTest('WASM SIMD FFT', 'Rectangular 128x64 Forward/Inverse & JS Parity', 'FAIL', {
+      error: `fwdErr=${maxFwdErr}, invErr=${maxInvErr}`,
+    });
+  }
+
+  // 11B. Y + Cb/Cr phase scramble parity vs JS fallback
+  const spW = 240;
+  const spH = 160;
+  const spBuf = new Uint8ClampedArray(spW * spH * 4);
+  for (let i = 0; i < spBuf.length; i += 4) {
+    spBuf[i] = (i * 13) & 255;
+    spBuf[i + 1] = (i * 29) & 255;
+    spBuf[i + 2] = (i * 7) & 255;
+    spBuf[i + 3] = 255;
+  }
+  const scrW = applyBoundedFourierScrambleRgba(spBuf, spW, spH, 4, {
+    maxDelta: 2.25,
+    chromaMaxDelta: 1.125,
+    minPeriod: 12,
+    maxPeriod: 48,
+    seed: 1337,
+  });
+  const scrJ = applyBoundedFourierScrambleRgba(spBuf, spW, spH, 4, {
+    maxDelta: 2.25,
+    chromaMaxDelta: 1.125,
+    minPeriod: 12,
+    maxPeriod: 48,
+    seed: 1337,
+    forceJsFallback: true,
+  });
+  let maxScrDiff = 0;
+  for (let i = 0; i < spBuf.length; i++) {
+    const d = Math.abs(scrW.output[i] - scrJ.output[i]);
+    if (d > maxScrDiff) maxScrDiff = d;
+  }
+  if (maxScrDiff <= 1) {
+    recordTest('WASM SIMD FFT', 'Multi-Band Y/Cb/Cr Scramble Parity vs JS Fallback', 'PASS', {
+      metric: `maxDiff=${maxScrDiff} level (${scrW.backend} vs ${scrJ.backend})`,
+    });
+  } else {
+    recordTest('WASM SIMD FFT', 'Multi-Band Y/Cb/Cr Scramble Parity vs JS Fallback', 'FAIL', {
+      error: `maxDiff=${maxScrDiff}`,
+    });
+  }
+
+  // 11C. 4K UHD (3840x2160) rectangular SIMD FFT timing
+  const uhdBuf = new Uint8ClampedArray(3840 * 2160 * 4);
+  for (let i = 0; i < uhdBuf.length; i += 64) {
+    uhdBuf[i] = 128;
+    uhdBuf[i + 1] = 110;
+    uhdBuf[i + 2] = 95;
+    uhdBuf[i + 3] = 255;
+  }
+  const t4k0 = performance.now();
+  const uhdRes = applyBoundedFourierScrambleRgba(uhdBuf, 3840, 2160, 4, {
+    maxDelta: 2.25,
+    minPeriod: 12,
+    maxPeriod: 48,
+    seed: 9,
+  });
+  const ms4k = performance.now() - t4k0;
+  if (uhdRes.backend === 'wasm-simd' && ms4k < 5000) {
+    recordTest('WASM SIMD FFT', '4K UHD (3840x2160) Rectangular FFT Scramble', 'PASS', {
+      metric: `${ms4k.toFixed(1)}ms on 8.3MP frame (backend=${uhdRes.backend})`,
+    });
+  } else {
+    recordTest('WASM SIMD FFT', '4K UHD (3840x2160) Rectangular FFT Scramble', 'FAIL', {
+      error: `backend=${uhdRes.backend}, ms=${ms4k.toFixed(1)}`,
+    });
+  }
+
+  // 11D. Synthetic multi-band carrier (Y 16-32px + chroma Cb/Cr) correlation drop
+  const cw = 256;
+  const ch = 256;
+  const baseRgba = new Uint8ClampedArray(cw * ch * 4);
+  const carrierY = new Float32Array(cw * ch);
+  const carrierC = new Float32Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const idx = y * cw + x;
+      const p = idx * 4;
+      const bgR = 90 + Math.round(40 * Math.sin(x * 0.03) + 30 * Math.cos(y * 0.025));
+      const bgG = 115 + Math.round(35 * Math.cos(x * 0.02 + y * 0.02));
+      const bgB = 140 + Math.round(30 * Math.sin(y * 0.04));
+      // Weak periodic multi-band watermark carrier (amplitude ~4 levels)
+      const wy = 4.0 * (0.6 * Math.sin((2 * Math.PI * x) / 24 + (2 * Math.PI * y) / 24) + 0.4 * Math.cos((2 * Math.PI * x) / 14 - (2 * Math.PI * y) / 36));
+      const wc = 3.5 * Math.sin((2 * Math.PI * x) / 20 - (2 * Math.PI * y) / 28);
+      carrierY[idx] = wy;
+      carrierC[idx] = wc;
+      baseRgba[p] = Math.max(0, Math.min(255, Math.round(bgR + wy + wc)));
+      baseRgba[p + 1] = Math.max(0, Math.min(255, Math.round(bgG + wy)));
+      baseRgba[p + 2] = Math.max(0, Math.min(255, Math.round(bgB + wy - wc)));
+      baseRgba[p + 3] = 255;
+    }
+  }
+  const wmPng = await sharp(Buffer.from(baseRgba.buffer), { raw: { width: cw, height: ch, channels: 4 } }).png().toBuffer();
+  const cleanBg = new Uint8ClampedArray(cw * ch * 4);
+  for (let i = 0; i < cw * ch; i++) {
+    const p = i * 4;
+    cleanBg[p] = Math.max(0, Math.min(255, Math.round(baseRgba[p] - carrierY[i] - carrierC[i])));
+    cleanBg[p + 1] = Math.max(0, Math.min(255, Math.round(baseRgba[p + 1] - carrierY[i])));
+    cleanBg[p + 2] = Math.max(0, Math.min(255, Math.round(baseRgba[p + 2] - carrierY[i] + carrierC[i])));
+    cleanBg[p + 3] = 255;
+  }
+  const normCorr = (rgba, carrier, isChroma) => {
+    let dot = 0;
+    let na = 0;
+    let nb = 0;
+    for (let i = 0; i < cw * ch; i++) {
+      const p = i * 4;
+      const val = isChroma
+        ? (rgba[p] - cleanBg[p] - (rgba[p + 2] - cleanBg[p + 2])) * 0.5
+        : 0.299 * (rgba[p] - cleanBg[p]) + 0.587 * (rgba[p + 1] - cleanBg[p + 1]) + 0.114 * (rgba[p + 2] - cleanBg[p + 2]);
+      dot += val * carrier[i];
+      na += val * val;
+      nb += carrier[i] * carrier[i];
+    }
+    return dot / (Math.sqrt(na * nb) + 1e-6);
+  };
+  const origCorrY = normCorr(baseRgba, carrierY, false);
+  const origCorrC = normCorr(baseRgba, carrierC, true);
+
+  const aggOut = await processImagePipeline(wmPng, {
+    disruptionMode: 'aggressive',
+    disruptionStrength: 85,
+    removeVisibleBadge: false,
+    targetFormat: 'png',
+  });
+  const { data: aggRaw } = await sharp(aggOut.buffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const aggCorrY = normCorr(aggRaw, carrierY, false);
+  const aggCorrC = normCorr(aggRaw, carrierC, true);
+
+  if (Math.abs(aggCorrY) < Math.abs(origCorrY) * 0.60 && Math.abs(aggCorrC) < Math.abs(origCorrC) * 0.60) {
+    recordTest('Signal Disruption', 'Synthetic Multi-Band Y + Chroma Carrier Attenuation (Aggressive 85%)', 'PASS', {
+      metric: `corrY: ${origCorrY.toFixed(2)} -> ${aggCorrY.toFixed(2)}, corrC: ${origCorrC.toFixed(2)} -> ${aggCorrC.toFixed(2)}`,
+    });
+  } else {
+    recordTest('Signal Disruption', 'Synthetic Multi-Band Y + Chroma Carrier Attenuation (Aggressive 85%)', 'FAIL', {
+      error: `corrY: ${origCorrY.toFixed(2)} -> ${aggCorrY.toFixed(2)}, corrC: ${origCorrC.toFixed(2)} -> ${aggCorrC.toFixed(2)}`,
+    });
+  }
+
+  // 11E. Profile monotonicity & micro-warp tiny-dimension safety
+  const p50 = getDisruptionProfile('aggressive', 50);
+  const p75 = getDisruptionProfile('aggressive', 75);
+  const p100 = getDisruptionProfile('aggressive', 100);
+  const tinyWarp = applyMicroWarpRgba(new Uint8ClampedArray([10, 20, 30, 128]), 1, 1, 1.0, 1.0);
+  if (
+    p50.fftMaxDelta < p75.fftMaxDelta &&
+    p75.fftMaxDelta < p100.fftMaxDelta &&
+    p75.warpAmpX < p100.warpAmpX &&
+    p75.internalLossyQuality > p100.internalLossyQuality &&
+    tinyWarp[0] === 10 &&
+    tinyWarp[3] === 128
+  ) {
+    recordTest('Signal Disruption', 'Profile Monotonic Scaling & 1x1 Micro-Warp Safety', 'PASS', {
+      metric: `fftDelta: ${p50.fftMaxDelta.toFixed(2)} < ${p75.fftMaxDelta.toFixed(2)} < ${p100.fftMaxDelta.toFixed(2)}, Q: ${p75.internalLossyQuality} -> ${p100.internalLossyQuality}`,
+    });
+  } else {
+    recordTest('Signal Disruption', 'Profile Monotonic Scaling & 1x1 Micro-Warp Safety', 'FAIL', {
+      error: JSON.stringify({ p50, p75, p100, tinyWarp: Array.from(tinyWarp) }),
+    });
+  }
+}
+
+// ============================================================================
+// Suite 12: Batch-Cleaning CLI End-to-End Verification
+// ============================================================================
+async function runCliSuite() {
+  console.log('\n============================================================');
+  console.log('📌 SUITE 12: BATCH-CLEANING CLI (bin/synthid-clean.mjs)');
+  console.log('============================================================');
+
+  const cliPath = path.resolve(process.cwd(), 'bin', 'synthid-clean.mjs');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'synthid-cli-test-'));
+
+  try {
+    const inDir = path.join(tmpRoot, 'in');
+    const nestedDir = path.join(inDir, 'nested');
+    const validDir = path.join(tmpRoot, 'valid-only');
+    const outMeta = path.join(tmpRoot, 'out-meta');
+    const outAgg = path.join(tmpRoot, 'out-agg');
+    const inPlaceDir = path.join(tmpRoot, 'inplace');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.mkdirSync(validDir, { recursive: true });
+    fs.mkdirSync(inPlaceDir, { recursive: true });
+
+    // Fixture A: EXIF-tagged JPEG
+    const exifJpeg = await sharp({
+      create: { width: 80, height: 60, channels: 3, background: { r: 40, g: 120, b: 200 } },
+    })
+      .withMetadata({ exif: { IFD0: { Artist: 'CLI Test' } } })
+      .jpeg()
+      .toBuffer();
+    fs.writeFileSync(path.join(inDir, 'photo.jpg'), exifJpeg);
+    fs.writeFileSync(path.join(validDir, 'photo.jpg'), exifJpeg);
+    fs.writeFileSync(path.join(inPlaceDir, 'inplace.jpg'), exifJpeg);
+
+    // Fixture B: Nested PNG with synthetic caBX (C2PA) chunk
+    const cleanPng = await sharp({
+      create: { width: 64, height: 64, channels: 4, background: { r: 200, g: 80, b: 60, alpha: 0.7 } },
+    }).png().toBuffer();
+    const cabxData = Buffer.from('c2pa manifest payload');
+    const cabxLen = Buffer.alloc(4);
+    cabxLen.writeUInt32BE(cabxData.length, 0);
+    const cabxChunk = Buffer.concat([cabxLen, Buffer.from('caBX', 'ascii'), cabxData, Buffer.alloc(4)]);
+    // Insert caBX before IEND (last 12 bytes)
+    const dirtyPng = Buffer.concat([cleanPng.subarray(0, cleanPng.length - 12), cabxChunk, cleanPng.subarray(cleanPng.length - 12)]);
+    fs.writeFileSync(path.join(nestedDir, 'c2pa.png'), dirtyPng);
+    fs.writeFileSync(path.join(validDir, 'c2pa.png'), dirtyPng);
+
+    // Fixture C: Animated GIF with Comment extension
+    const gifRaw = new Uint8Array(4096);
+    const gw = new GifWriter(gifRaw, 16, 16, { palette: [0x112233, 0xeeeeee], loop: 0 });
+    gw.addFrame(0, 0, 16, 16, new Uint8Array(256), { delay: 8 });
+    gw.addFrame(0, 0, 16, 16, new Uint8Array(256).fill(1), { delay: 8 });
+    const gEnd = gw.end();
+    const dirtyGif = Buffer.concat([
+      Buffer.from(gifRaw.subarray(0, gEnd - 1)),
+      Buffer.from([0x21, 0xfe, 8, ...Buffer.from('cli-meta'), 0x00]),
+      Buffer.from([0x3b]),
+    ]);
+    fs.writeFileSync(path.join(nestedDir, 'anim.gif'), dirtyGif);
+    fs.writeFileSync(path.join(validDir, 'anim.gif'), dirtyGif);
+
+    // Fixture D: Corrupt PNG & unsupported MP4 stub
+    fs.writeFileSync(path.join(inDir, 'corrupt.png'), Buffer.from('not-a-valid-png'));
+    fs.writeFileSync(path.join(inDir, 'clip.mp4'), Buffer.alloc(64));
+
+    // 12A. Dry run emits JSON and writes zero files
+    const dryOut = path.join(tmpRoot, 'out-dry');
+    const dryRes = execFileSync(process.execPath, [cliPath, inDir, '--out', dryOut, '--dry-run', '--json'], {
+      encoding: 'utf8',
+    });
+    const dryJson = JSON.parse(dryRes);
+    if (dryJson.counts.dryRun === 4 && dryJson.counts.skipped === 1 && !fs.existsSync(dryOut)) {
+      recordTest('Batch CLI', 'Dry-Run Discovery & Video Skip (JSON)', 'PASS', {
+        metric: `dryRun=${dryJson.counts.dryRun}, skipped=${dryJson.counts.skipped}, zero disk writes`,
+      });
+    } else {
+      recordTest('Batch CLI', 'Dry-Run Discovery & Video Skip (JSON)', 'FAIL', {
+        error: dryRes,
+      });
+    }
+
+    // 12B. Mixed folder (includes corrupt file): succeeds on valid files, exits 1
+    const mixedSpawn = spawnSync(
+      process.execPath,
+      [cliPath, inDir, '--out', outMeta, '--mode', 'metadata-only', '--json'],
+      { encoding: 'utf8' }
+    );
+    const mixedJson = JSON.parse(mixedSpawn.stdout);
+    const outPngScan = scanBufferProvenance(fs.readFileSync(path.join(outMeta, 'nested', 'c2pa.png')));
+    const outGifScan = scanBufferProvenance(fs.readFileSync(path.join(outMeta, 'nested', 'anim.gif')));
+    if (
+      mixedSpawn.status === 1 &&
+      mixedJson.counts.cleaned === 3 &&
+      mixedJson.counts.failed === 1 &&
+      mixedJson.counts.skipped === 1 &&
+      outPngScan.clean &&
+      outGifScan.clean
+    ) {
+      recordTest('Batch CLI', 'Recursive Batch Clean + Metadata Purge + Corrupt Isolation', 'PASS', {
+        metric: `cleaned=3, failed=1, skipped=1, exit=1, nested audits clean`,
+      });
+    } else {
+      recordTest('Batch CLI', 'Recursive Batch Clean + Metadata Purge + Corrupt Isolation', 'FAIL', {
+        error: `status=${mixedSpawn.status}, counts=${JSON.stringify(mixedJson.counts)}`,
+      });
+    }
+
+    // 12C. Valid-only folder in aggressive mode with --format png (exit 0)
+    const aggSpawn = spawnSync(
+      process.execPath,
+      [cliPath, validDir, '--out', outAgg, '--mode', 'aggressive', '--strength', '85', '--format', 'png', '--json'],
+      { encoding: 'utf8' }
+    );
+    const aggJson = JSON.parse(aggSpawn.stdout);
+    const convertedScan = scanBufferProvenance(fs.readFileSync(path.join(outAgg, 'photo.png')));
+    if (
+      aggSpawn.status === 0 &&
+      aggJson.counts.cleaned === 3 &&
+      aggJson.counts.failed === 0 &&
+      convertedScan.formatDetected === 'PNG' &&
+      convertedScan.clean
+    ) {
+      recordTest('Batch CLI', 'Aggressive Mode + Format Conversion (--format png)', 'PASS', {
+        metric: `cleaned=3, exit=0, photo.jpg -> PNG clean`,
+      });
+    } else {
+      recordTest('Batch CLI', 'Aggressive Mode + Format Conversion (--format png)', 'FAIL', {
+        error: `status=${aggSpawn.status}, stdout=${aggSpawn.stdout}, stderr=${aggSpawn.stderr}`,
+      });
+    }
+
+    // 12D. --in-place atomic overwrite + safety guard checks
+    const ipSpawn = spawnSync(
+      process.execPath,
+      [cliPath, inPlaceDir, '--in-place', '--mode', 'metadata-only', '--quiet'],
+      { encoding: 'utf8' }
+    );
+    const ipScan = scanBufferProvenance(fs.readFileSync(path.join(inPlaceDir, 'inplace.jpg')));
+    const conflictSpawn = spawnSync(
+      process.execPath,
+      [cliPath, validDir, '--in-place', '--out', outAgg],
+      { encoding: 'utf8' }
+    );
+    const sameDirSpawn = spawnSync(
+      process.execPath,
+      [cliPath, validDir, '--out', validDir],
+      { encoding: 'utf8' }
+    );
+    if (ipSpawn.status === 0 && ipScan.clean && conflictSpawn.status === 2 && sameDirSpawn.status === 2) {
+      recordTest('Batch CLI', 'In-Place Atomic Overwrite & Safety Guards', 'PASS', {
+        metric: `in-place clean, conflicting/same-dir exit=2`,
+      });
+    } else {
+      recordTest('Batch CLI', 'In-Place Atomic Overwrite & Safety Guards', 'FAIL', {
+        error: `ip=${ipSpawn.status}/${ipScan.clean}, conflict=${conflictSpawn.status}, sameDir=${sameDirSpawn.status}`,
+      });
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// ============================================================================
 // Main Suite Runner & Executive Summary
 // ============================================================================
 async function runAllEdgeCases() {
@@ -945,6 +1337,8 @@ async function runAllEdgeCases() {
   await runGifVideoProvenanceSuite();
   await runGifPipelineSuite();
   await runSparkleRescueSuite();
+  await runWasmFftAndSignalSuite();
+  await runCliSuite();
 
   const totalTime = ((Date.now() - startTime) / 1000).toFixed(2);
 

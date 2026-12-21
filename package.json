@@ -2,9 +2,16 @@
   "name": "synthid-remover",
   "version": "1.0.0",
   "private": true,
+  "bin": {
+    "synthid-clean": "./bin/synthid-clean.mjs",
+    "synthid-remover": "./bin/synthid-clean.mjs"
+  },
   "scripts": {
     "dev": "(lsof -ti:3000 | xargs kill -9 2>/dev/null || true) && (next dev & sleep 2 && open http://localhost:3000)",
     "build": "next build",
+    "build:wasm": "node scripts/build-fft-wasm.mjs",
+    "build:cli": "esbuild cli/index.ts --bundle --platform=node --format=esm --packages=external --outfile=bin/synthid-clean.mjs --banner:js='#!/usr/bin/env node' && chmod +x bin/synthid-clean.mjs",
+    "cli": "node bin/synthid-clean.mjs",
     "start": "next start",
     "lint": "next lint",
     "test": "tsx scripts/verify-pipeline.mjs",

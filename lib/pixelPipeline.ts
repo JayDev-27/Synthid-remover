@@ -1424,3 +1424,140 @@ export function inpaintMaskOnRgba(
 
   return initialMasked;
 }
+
+export interface DisruptionProfile {
+  fftMaxDelta: number;
+  fftMinPeriod: number;
+  fftMaxPeriod: number;
+  fftChromaMaxDelta: number;
+  fftChromaMinPeriod: number;
+  fftChromaMaxPeriod: number;
+  warpAmpX: number;
+  warpAmpY: number;
+  warpWaveLen: number;
+  sigmaR: number;
+  noiseScale: number;
+  useMedian: boolean;
+  squeezeX: number;
+  squeezeY: number;
+  internalLossyQuality: number;
+  sharpenM2: number;
+}
+
+/**
+ * Single source of truth for signal-disruption parameters shared between
+ * Node/Sharp (server API & batch CLI) and Browser Canvas (static export).
+ */
+export function getDisruptionProfile(mode: DisruptionMode, strength: number = 75): DisruptionProfile {
+  const s = Math.max(0.01, Math.min(1, strength / 100));
+  if (mode === 'aggressive') {
+    const extra = s > 0.75 ? (s - 0.75) * 4 : 0; // 0..1 as strength goes 75..100
+    return {
+      fftMaxDelta: s * 3.0,
+      fftMinPeriod: 12,
+      fftMaxPeriod: 48,
+      fftChromaMaxDelta: s * 1.5,
+      fftChromaMinPeriod: 12,
+      fftChromaMaxPeriod: 48,
+      warpAmpX: s * 0.55 + extra * 0.45,
+      warpAmpY: s * 0.45 + extra * 0.40,
+      warpWaveLen: 140,
+      sigmaR: 16,
+      noiseScale: s * 1.6 + extra * 0.5,
+      useMedian: true,
+      squeezeX: 0.970 - extra * 0.016,
+      squeezeY: 0.960 - extra * 0.016,
+      internalLossyQuality: Math.round(76 - extra * 10),
+      sharpenM2: 1.1,
+    };
+  }
+  return {
+    fftMaxDelta: 0,
+    fftMinPeriod: 16,
+    fftMaxPeriod: 32,
+    fftChromaMaxDelta: 0,
+    fftChromaMinPeriod: 16,
+    fftChromaMaxPeriod: 32,
+    warpAmpX: 0,
+    warpAmpY: 0,
+    warpWaveLen: 160,
+    sigmaR: 14,
+    noiseScale: s * 1.2,
+    useMedian: false,
+    squeezeX: 0.984,
+    squeezeY: 0.976,
+    internalLossyQuality: 84,
+    sharpenM2: 1.0,
+  };
+}
+
+/**
+ * Smooth sub-pixel sinusoidal micro-warp with bilinear interpolation.
+ * Desynchronizes spatially stationary / grid-aligned carrier correlations while keeping
+ * natural edges coherent and preserving the alpha channel cleanly.
+ */
+export function applyMicroWarpRgba(
+  src: Uint8ClampedArray,
+  w: number,
+  h: number,
+  ampX: number,
+  ampY: number,
+  waveLen: number = 140,
+  phaseOffset: number = 0
+): Uint8ClampedArray {
+  const output = new Uint8ClampedArray(src.length);
+  if (w < 4 || h < 4 || (ampX === 0 && ampY === 0)) {
+    output.set(src);
+    return output;
+  }
+
+  const k = (2 * Math.PI) / Math.max(8, waveLen);
+  const wMax = w - 1;
+  const hMax = h - 1;
+
+  // Precompute 1D displacement tables so inner loop does zero trig per pixel
+  const dxByY = new Float32Array(h);
+  for (let y = 0; y < h; y++) {
+    dxByY[y] = ampX * Math.sin(y * k + phaseOffset);
+  }
+  const dyByX = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    dyByX[x] = ampY * Math.cos(x * k + phaseOffset * 0.7);
+  }
+
+  for (let y = 0; y < h; y++) {
+    const dx = dxByY[y];
+    const dstRow = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const sx = x + dx;
+      const sy = y + dyByX[x];
+      const clampedX = sx < 0 ? 0 : sx > wMax ? wMax : sx;
+      const clampedY = sy < 0 ? 0 : sy > hMax ? hMax : sy;
+
+      const x0 = clampedX | 0;
+      const y0 = clampedY | 0;
+      const x1 = x0 < wMax ? x0 + 1 : wMax;
+      const y1 = y0 < hMax ? y0 + 1 : hMax;
+
+      const wx = clampedX - x0;
+      const wy = clampedY - y0;
+      const w00 = (1 - wx) * (1 - wy);
+      const w10 = wx * (1 - wy);
+      const w01 = (1 - wx) * wy;
+      const w11 = wx * wy;
+
+      const p00 = (y0 * w + x0) * 4;
+      const p10 = (y0 * w + x1) * 4;
+      const p01 = (y1 * w + x0) * 4;
+      const p11 = (y1 * w + x1) * 4;
+      const dst = dstRow + x * 4;
+
+      output[dst] = Math.round(src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11);
+      output[dst + 1] = Math.round(src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11);
+      output[dst + 2] = Math.round(src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11);
+      output[dst + 3] = Math.round(src[p00 + 3] * w00 + src[p10 + 3] * w10 + src[p01 + 3] * w01 + src[p11 + 3] * w11);
+    }
+  }
+
+  return output;
+}

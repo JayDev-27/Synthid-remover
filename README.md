@@ -43,7 +43,8 @@ for images, animated GIFs and video. **All in your browser.** Nothing is uploade
 - 🔒 **Nothing leaves your device.** Decoding, cleaning and encoding run in the browser tab with standard Web APIs. No server, no account, no telemetry, no paywall.
 - ✨ **Visible marks, gone.** Exact reverse alpha blending lifts the Gemini sparkle badge (48 px, 96 px and outline variants), with an off-grid rescue that finds badges in cropped or 16:9 frames.
 - 🧾 **Content Credentials, purged.** Output files are rebuilt from raw pixels, so C2PA (`JUMBF`, `caBX`, `APP11`, `uuid`), EXIF, XMP, ICC and IPTC data never make it into the new container. A byte-level audit confirms it.
-- 📡 **SynthID, neutralized.** Fractional resampling, chroma phase shifts and a bounded 16–32 px Fourier phase scramble desynchronize the hidden carrier while keeping the picture visually clean.
+- 📡 **SynthID, disrupted.** A WebAssembly SIMD (`f32x4`) 2D FFT scrambles phase across 12–48 px luminance and chrominance bands, paired with a smooth sub-pixel micro-warp, anisotropic resampling and DCT quantization (best effort).
+- 🗂️ **Batch CLI included.** Clean entire folders of images and animated GIFs from your terminal with `synthid-clean`.
 - 🎞️ **Images, GIFs and video.** `JPG`, `PNG`, `WEBP`, `AVIF` and `HEIC` images; animated `GIF`s with their timing and disposal intact; `MP4`, `WEBM` and `MOV` video re-encoded with WebCodecs, audio kept.
 - 🖌️ **A brush for everything else.** Paint over any other watermark once and the mask is reconstructed across every GIF frame or video frame.
 
@@ -133,13 +134,39 @@ Then open [http://localhost:3000](http://localhost:3000). On macOS, `npm run dev
 <summary><b>Tests and production build</b></summary>
 
 ```bash
-# Pipeline benchmark + 62-assertion edge-case suite
+# Pipeline benchmark + 72-assertion edge-case suite (incl. WASM SIMD FFT & CLI)
 npm run test:all
+
+# Rebuild the embedded WebAssembly SIMD FFT kernel (requires rustup wasm32-unknown-unknown)
+npm run build:wasm
+
+# Rebuild the standalone batch CLI bundle (bin/synthid-clean.mjs)
+npm run build:cli
 
 # Type check, lint, build and serve
 npx tsc --noEmit && npm run lint && npm run build && npm start
 ```
 
+</details>
+
+<details>
+<summary><b>Batch CLI</b> (clean folders of images &amp; animated GIFs)</summary>
+
+```bash
+# Dry-run preview with JSON output
+npm run cli -- ./photos --out ./photos-clean --dry-run --json
+
+# Clean a folder recursively in Deep Evasion mode and export PNGs
+node bin/synthid-clean.mjs ./photos --out ./photos-clean --mode aggressive --strength 85 --format png
+
+# Strip metadata losslessly in place (atomic temp-file swap)
+node bin/synthid-clean.mjs ./photos --in-place --mode metadata-only
+
+# All flags (concurrency, corner hints, granular toggles)
+node bin/synthid-clean.mjs --help
+```
+
+Video files (`.mp4`, `.webm`, `.mov`) are skipped cleanly by the CLI — use the browser WebCodecs workspace for video.
 </details>
 
 <details>
@@ -190,21 +217,22 @@ console.log(scanBufferProvenance(cleanImage).clean, telemetry.provenanceAudit.cl
 
 | Mode | Best for | What it does | Real photo | Synthetic | Audit |
 | :-- | :-- | :-- | :-: | :-: | :-: |
-| ⚡ **Balanced** *(default)* | Everyday sharing | Bilateral carrier smoothing, sub-pixel shift, light DCT pass | **38.06 dB** | **42.06 dB** | Clean |
-| 🔥 **Deep Evasion** | Maximum signal disruption | Bounded 16–32 px Fourier phase scramble, median filter, stronger DCT pass | **29.23 dB** | **39.08 dB** | Clean |
+| ⚡ **Balanced** *(default)* | Everyday sharing | Bilateral carrier smoothing, cubic anisotropic resampling, light DCT pass | **38.05 dB** | **42.09 dB** | Clean |
+| 🔥 **Deep Evasion** | Strongest best-effort disruption | WASM SIMD 12–48 px Y/Cb/Cr phase scramble, micro-warp, median filter, stronger DCT pass | **27.92 dB** | **36.85 dB** | Clean |
 | 🛡️ **Metadata Only** | Archival, lossless pixels | Re-containerizes raw pixels with every provenance block removed | **∞** (bit-exact) | **∞** (bit-exact) | Clean |
 
-<sub>PSNR from `npm test` on a 1200×655 photograph and a 400×400 gradient. Higher means closer to the original.</sub>
+<sub>PSNR from `npm test` on a 1200×655 photograph and a 400×400 gradient at default strength `75%`. Higher means closer to the original.</sub>
 
 > [!NOTE]
-> Removing container metadata (C2PA, EXIF, XMP, GIF extensions, MP4 `uuid`/`udta`/`meta`) is deterministic, and you can check it yourself with `exiftool`, `c2patool` or [contentauthenticity.org/inspect](https://contentauthenticity.org/inspect). Pixel watermarks such as SynthID are read by closed-source detectors, so signal disruption is best effort. Check important files with the official tools, such as [synthid.com/image-detection](https://synthid.com/image-detection).
+> Removing container metadata (C2PA, EXIF, XMP, GIF extensions, MP4 `uuid`/`udta`/`meta`) is deterministic, and you can check it yourself with `exiftool`, `c2patool` or [contentauthenticity.org/inspect](https://contentauthenticity.org/inspect). Pixel watermarks such as SynthID (used by both Google Gemini and OpenAI) are read by closed-source neural detectors engineered to survive compression, resizing and filtering — so pixel-domain disruption is **best effort** and cannot guarantee non-detection, even in Deep Evasion mode. Check important files with the official tools, such as [synthid.com/image-detection](https://synthid.com/image-detection).
 
 <details>
 <summary><b>Research notes</b></summary>
 
 1. **Why metadata survives naive tools.** Sharp's `.withMetadata(...)` keeps embedded C2PA/JUMBF manifests. Decoding to raw pixels and writing a fresh container is what guarantees nothing survives.
-2. **Where SynthID lives.** The carrier sits in 16–32 px luminance wavelengths so it survives compression and downscaling. Deep Evasion scrambles phase inside that band and clamps spatial changes with `tanh` to avoid visible mottling.
-3. **Badges that move.** Crops, GIF frames and 16:9 video shift the sparkle off its usual 32 px/96 px margins. A radial-peak plus template-correlation detector finds it and removes it with inverse alpha blending.
+2. **Where embedded carriers live.** Beyond 16–32 px luminance waves, learned watermarks span chrominance and adjacent spatial scales. Deep Evasion uses a zero-dependency 12 KB Rust `#![no_std]` WebAssembly SIMD (`f32x4`) rectangular 2D FFT to scramble phase across 12–48 px on `Y`, `Cb` and `Cr`, soft-clamps spatial deltas with `tanh` to avoid visible mottling, and pairs it with a smooth sub-pixel micro-warp.
+3. **4K throughput.** Rectangular power-of-two sizing maps `3840×2160` UHD onto `4096×2048` instead of square `4096×4096`, running the SIMD phase scramble in under half a second in Node 24 (~10–13× faster than the pure-JS fallback at 1024–2048 px).
+4. **Badges that move.** Crops, GIF frames and 16:9 video shift the sparkle off its usual 32 px/96 px margins. A radial-peak plus template-correlation detector finds it and removes it with inverse alpha blending.
 
 </details>
 
@@ -250,6 +278,12 @@ Yes, with the **Brush** tab. Pick a clear frame, paint over the mark and run **I
 </details>
 
 <details>
+<summary><b>Why might SynthID or OpenAI&apos;s verifier still detect an image after Deep Evasion?</b></summary>
+
+Container metadata removal (`C2PA`, `EXIF`, `XMP`, `ICC`, `IPTC`) is deterministic and confirmed by the byte audit. Invisible pixel watermarks like SynthID (used by both Google Gemini and OpenAI) are checked by closed-source neural detectors built to resist compression, resizing, and filtering. Pixel-domain disruption is therefore best effort and cannot guarantee non-detection. Increasing the **Intensity** slider toward `100%` applies stronger phase, micro-warp, and DCT quantization steps at the cost of slight softness.
+</details>
+
+<details>
 <summary><b>Is transparency kept?</b></summary>
 
 Yes. Alpha is detected automatically and preserved in PNG/WebP output and in GIF palettes.
@@ -264,9 +298,9 @@ Yes. Alpha is detected automatically and preserved in PNG/WebP output and in GIF
 - [x] Bounded 16–32 px Fourier phase scrambler
 - [x] Animated GIF cleaning and multi-frame brush inpaint
 - [x] MP4 / WebM / MOV cleaning with WebCodecs
-- [x] Pipeline benchmark and 62-assertion edge-case suite
-- [ ] WebAssembly SIMD FFT for instant 4K processing
-- [ ] CLI for batch-cleaning folders
+- [x] Pipeline benchmark and 72-assertion edge-case suite
+- [x] WebAssembly SIMD FFT for instant 4K processing
+- [x] CLI for batch-cleaning folders
 
 ---
 
